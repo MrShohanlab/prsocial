@@ -1,10 +1,11 @@
 // ==UserScript==
-// @name         PR.SOCIAL All-in-One Smart Auto Bot (Sheet Controlled Pro)
+// @name         PR.SOCIAL All-in-One Smart Auto Bot (Sheet Controlled Mobile Mises Pro)
 // @namespace    http://tampermonkey.net/
-// @version      5.0
-// @description  Google Sheet Controlled Automation for PR.SOCIAL (User Auth, Remote ON/OFF, Daily Income Sync + IG/GH Full Auto)
+// @version      5.1
+// @description  Mobile Mises Edition: Google Sheet Controlled Automation (User Auth, Remote ON/OFF, Daily Income Sync + IG/GH Star/Follow/Fork)
 // @match        https://pr.social/*
 // @match        https://*.instagram.com/*
+// @match        https://instagram.com/*
 // @match        https://github.com/*
 // @run-at       document-end
 // @grant        GM_setValue
@@ -19,36 +20,37 @@
     'use strict';
 
     // ========================================================
-    // এখানে আপনার Google Apps Script Web App URL টি বসান:
+    // এখানে আপনার Google Apps Script Web App URL টি বসানো আছে:
     // ========================================================
     const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbzxern280AWfP69SLkGENYnKPmMNOz2tnUi5Yd7iNyE1cp63UjfsHuKVxFvBFk8PYVC3Q/exec';
 
     const host = window.location.hostname;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
+    const supportsDisplayCapture = !!(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
 
     const SPEED_PROFILES = {
         turbo: {
             label: '⚡ Turbo',
             color: '#facc15',
-            loopPoll: 80,
-            clickPre: [40, 110],
-            extPoll: 75,
-            extPreClick: [50, 130],
-            extCloseDelay: [70, 150],
-            extTimeout: 13000,
+            loopPoll: 90,
+            clickPre: [50, 120],
+            extPoll: 85,
+            extPreClick: [70, 160],
+            extCloseDelay: [90, 180],
+            extTimeout: 17000,
             breakEvery: 0,
             breakSec: [0, 0]
         },
         fast: {
             label: '🚀 Fast',
             color: '#38bdf8',
-            loopPoll: 120,
-            clickPre: [120, 250],
-            extPoll: 110,
-            extPreClick: [150, 300],
-            extCloseDelay: [160, 320],
-            extTimeout: 16000,
+            loopPoll: 130,
+            clickPre: [130, 260],
+            extPoll: 120,
+            extPreClick: [160, 320],
+            extCloseDelay: [180, 340],
+            extTimeout: 21000,
             breakEvery: 30,
             breakSec: [6, 10]
         },
@@ -60,7 +62,7 @@
             extPoll: 280,
             extPreClick: [500, 950],
             extCloseDelay: [450, 850],
-            extTimeout: 22000,
+            extTimeout: 26000,
             breakEvery: 15,
             breakSec: [15, 22]
         }
@@ -68,6 +70,7 @@
 
     const SPEED_ORDER = ['turbo', 'fast', 'safe'];
     const WORK_MODES = [
+        { key: 'all_nocmt', label: 'Auto (No Cmt)' },
         { key: 'all', label: 'All (IG+GH)' },
         { key: 'ig_all', label: 'IG Only' },
         { key: 'ig_fl', label: 'IG (F+L)' },
@@ -90,7 +93,7 @@
         return Array.from(document.querySelectorAll(selector)).find(isVisible) || null;
     }
 
-    async function waitUntil(conditionFn, timeoutMs = 2500, pollMs = 80) {
+    async function waitUntil(conditionFn, timeoutMs = 2500, pollMs = 90) {
         const start = Date.now();
         while (Date.now() - start < timeoutMs) {
             if (conditionFn()) return true;
@@ -156,6 +159,12 @@
         return mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
     }
 
+    function safeCloseWindow() {
+        try {
+            window.close();
+        } catch {}
+    }
+
     // ==========================================
     // PART 1: PR.SOCIAL UNIFIED CONTROLLER + SHEET AUTH
     // ==========================================
@@ -169,8 +178,8 @@
         let isSyncingSheet = false;
 
         let isRunning = GM_getValue('pr_auto_running', false);
-        let workMode = GM_getValue('pr_work_mode', 'all');
-        if (!WORK_MODES.some((m) => m.key === workMode)) workMode = 'all';
+        let workMode = GM_getValue('pr_work_mode', supportsDisplayCapture ? 'all' : 'all_nocmt');
+        if (!WORK_MODES.some((m) => m.key === workMode)) workMode = 'all_nocmt';
 
         let speedMode = GM_getValue('pr_speed_mode', 'turbo');
         if (!SPEED_PROFILES[speedMode]) speedMode = 'turbo';
@@ -199,6 +208,10 @@
         let snapVideo = null;
         let pendingScreenshotBlob = null;
 
+        function isDualMode() {
+            return workMode === 'all' || workMode === 'all_nocmt';
+        }
+
         function isWebAppConfigured() {
             return GAS_WEBAPP_URL && GAS_WEBAPP_URL.startsWith('https://script.google.com/');
         }
@@ -214,7 +227,7 @@
                     url: GAS_WEBAPP_URL,
                     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                     data: JSON.stringify(payload),
-                    timeout: 15000,
+                    timeout: 18000,
                     onload: (res) => {
                         try {
                             const data = JSON.parse(res.responseText);
@@ -274,7 +287,6 @@
                 return res;
             }
 
-            // If user was valid and only disabled (OFF), still deduct synced earnings so they aren't double-counted
             if (res && res.code === 'USER_DISABLED') {
                 if (sentTasks > 0 || sentEarned > 0) {
                     pendingSync.tasks = Math.max(0, (pendingSync.tasks || 0) - sentTasks);
@@ -300,7 +312,6 @@
                 return res;
             }
 
-            // Temporary network error: don't wipe creds, just show warning if not verified yet
             if (!isAuthActive) {
                 authErrorMsg = res?.message || 'Connection failed';
                 updateUI();
@@ -334,6 +345,7 @@
         function isTaskAllowed(platform, taskType) {
             if (platform !== 'instagram' && platform !== 'github') return false;
             if (workMode === 'all') return true;
+            if (workMode === 'all_nocmt') return !(platform === 'instagram' && taskType === 'comment');
             if (workMode === 'gh') return platform === 'github';
             if (platform !== 'instagram') return false;
             if (workMode === 'ig_all') return true;
@@ -342,7 +354,7 @@
             return true;
         }
 
-        // ---------- Floating Draggable HUD (Auth + Bot) ----------
+        // ---------- Mobile-Friendly Floating Draggable HUD ----------
         const hud = document.createElement('div');
         hud.style.cssText = `
             position: fixed;
@@ -350,24 +362,26 @@
             font-family: system-ui, -apple-system, sans-serif;
             font-size: 12px;
             user-select: none;
+            -webkit-user-select: none;
+            touch-action: none;
         `;
 
         if (savedPos && typeof savedPos.left === 'number' && typeof savedPos.top === 'number') {
             hud.style.left = Math.max(6, Math.min(window.innerWidth - 90, savedPos.left)) + 'px';
             hud.style.top = Math.max(6, Math.min(window.innerHeight - 45, savedPos.top)) + 'px';
         } else {
-            hud.style.bottom = '18px';
-            hud.style.right = '18px';
+            hud.style.bottom = '14px';
+            hud.style.right = '10px';
         }
 
         hud.innerHTML = `
             <div id="pr-full-panel" style="
-                width: 302px;
+                width: min(286px, calc(100vw - 16px));
                 background: rgba(15, 23, 42, 0.96);
                 color: #f8fafc;
-                border: 1px solid rgba(148, 163, 184, 0.28);
+                border: 1px solid rgba(148, 163, 184, 0.3);
                 border-radius: 12px;
-                padding: 11px;
+                padding: 10px;
                 box-shadow: 0 10px 28px rgba(0,0,0,0.55);
                 backdrop-filter: blur(8px);
             ">
@@ -378,21 +392,22 @@
                     margin-bottom: 8px;
                     cursor: grab;
                     padding-bottom: 6px;
-                    border-bottom: 1px solid rgba(148,163,184,0.15);
+                    border-bottom: 1px solid rgba(148,163,184,0.18);
+                    touch-action: none;
                 ">
-                    <span id="pr-brand-title" style="font-weight:700;font-size:13px;color:#38bdf8;">⠿ PR Smart Bot</span>
+                    <span id="pr-brand-title" style="font-weight:700;font-size:12.5px;color:#38bdf8;">⠿ PR Mises Bot</span>
                     <div style="display:flex;align-items:center;gap:4px;">
-                        <span id="pr-stats-badge" style="background:#1e293b;padding:2px 7px;border-radius:6px;color:#4ade80;font-weight:600;font-size:11px;">
+                        <span id="pr-stats-badge" style="background:#1e293b;padding:2px 6px;border-radius:6px;color:#4ade80;font-weight:600;font-size:11px;">
                             0 | $0.0000
                         </span>
                         <button id="pr-clear-btn" title="Clear local counter" style="
                             background: #1e293b;
                             color: #f87171;
-                            border: 1px solid rgba(248,113,113,0.28);
+                            border: 1px solid rgba(248,113,113,0.3);
                             border-radius: 6px;
-                            width: 22px;
-                            height: 22px;
-                            line-height: 18px;
+                            width: 24px;
+                            height: 24px;
+                            line-height: 20px;
                             text-align: center;
                             cursor: pointer;
                             font-weight: 700;
@@ -403,25 +418,25 @@
                             display: none;
                             background: #1e293b;
                             color: #fbbf24;
-                            border: 1px solid rgba(251,191,36,0.28);
+                            border: 1px solid rgba(251,191,36,0.3);
                             border-radius: 6px;
-                            width: 22px;
-                            height: 22px;
-                            line-height: 18px;
+                            width: 24px;
+                            height: 24px;
+                            line-height: 20px;
                             text-align: center;
                             cursor: pointer;
                             font-weight: 700;
                             font-size: 11px;
                             padding: 0;
                         ">⏏</button>
-                        <button id="pr-hide-btn" title="Hide panel (Alt+H for full hide)" style="
+                        <button id="pr-hide-btn" title="Minimize" style="
                             background: #1e293b;
                             color: #cbd5e1;
-                            border: 1px solid rgba(148,163,184,0.2);
+                            border: 1px solid rgba(148,163,184,0.25);
                             border-radius: 6px;
-                            width: 22px;
-                            height: 22px;
-                            line-height: 18px;
+                            width: 24px;
+                            height: 24px;
+                            line-height: 20px;
                             text-align: center;
                             cursor: pointer;
                             font-weight: 700;
@@ -442,16 +457,16 @@
                         font-size:11px;
                     ">🔐 Google Sheet User ID ও Password দিন</div>
                     <input id="pr-login-id" type="text" placeholder="User ID" style="
-                        width:100%;box-sizing:border-box;margin-bottom:6px;padding:7px 9px;
-                        border-radius:7px;border:1px solid #334155;background:#0f172a;color:#fff;font-size:12px;outline:none;
+                        width:100%;box-sizing:border-box;margin-bottom:6px;padding:8px 10px;
+                        border-radius:7px;border:1px solid #334155;background:#0f172a;color:#fff;font-size:13px;outline:none;
                     " />
                     <input id="pr-login-pass" type="password" placeholder="Password" style="
-                        width:100%;box-sizing:border-box;margin-bottom:8px;padding:7px 9px;
-                        border-radius:7px;border:1px solid #334155;background:#0f172a;color:#fff;font-size:12px;outline:none;
+                        width:100%;box-sizing:border-box;margin-bottom:8px;padding:8px 10px;
+                        border-radius:7px;border:1px solid #334155;background:#0f172a;color:#fff;font-size:13px;outline:none;
                     " />
                     <button id="pr-login-btn" style="
-                        width:100%;padding:8px;border:none;border-radius:8px;
-                        background:#2563eb;color:#fff;font-weight:700;cursor:pointer;font-size:12px;
+                        width:100%;padding:9px;border:none;border-radius:8px;
+                        background:#2563eb;color:#fff;font-weight:700;cursor:pointer;font-size:12.5px;
                     ">🔐 Verify & Login</button>
                 </div>
 
@@ -467,6 +482,7 @@
                         white-space: nowrap;
                         overflow: hidden;
                         text-overflow: ellipsis;
+                        font-size: 11.5px;
                     ">Status: Idle</div>
                     <div id="pr-sheet-info" style="
                         font-size: 10.5px;
@@ -476,14 +492,14 @@
                         justify-content: space-between;
                     ">
                         <span id="pr-user-label">👤 -</span>
-                        <span id="pr-sheet-today">Sheet Today: 0 | $0.0000</span>
+                        <span id="pr-sheet-today">Sheet: 0 | $0.0000</span>
                     </div>
                     <div style="display:flex;gap:5px;margin-bottom:6px;">
-                        <button id="pr-toggle-btn" style="flex:1;padding:8px 6px;border:none;border-radius:8px;font-weight:700;cursor:pointer;color:#fff;font-size:12px;"></button>
-                        <button id="pr-mode-btn" title="Switch Mode (IG + GitHub)" style="padding:8px;border:none;border-radius:8px;font-weight:600;cursor:pointer;background:#334155;color:#e2e8f0;font-size:11px;"></button>
-                        <button id="pr-speed-btn" title="Switch Speed: Turbo / Fast / Safe" style="padding:8px;border:none;border-radius:8px;font-weight:700;cursor:pointer;background:#1e293b;border:1px solid rgba(148,163,184,0.25);font-size:11px;"></button>
+                        <button id="pr-toggle-btn" style="flex:1;padding:9px 5px;border:none;border-radius:8px;font-weight:700;cursor:pointer;color:#fff;font-size:12px;"></button>
+                        <button id="pr-mode-btn" title="Switch Mode" style="padding:9px 7px;border:none;border-radius:8px;font-weight:600;cursor:pointer;background:#334155;color:#e2e8f0;font-size:11px;"></button>
+                        <button id="pr-speed-btn" title="Switch Speed" style="padding:9px 7px;border:none;border-radius:8px;font-weight:700;cursor:pointer;background:#1e293b;border:1px solid rgba(148,163,184,0.25);font-size:11px;"></button>
                     </div>
-                    <button id="pr-snap-btn" title="Select Window or Entire Screen once for 100% auto screenshots" style="
+                    <button id="pr-snap-btn" style="
                         width: 100%;
                         padding: 6px 8px;
                         border: 1px solid rgba(148,163,184,0.25);
@@ -495,23 +511,23 @@
                 </div>
             </div>
 
-            <div id="pr-mini-pill" title="Click to Unhide | Drag to move" style="
+            <div id="pr-mini-pill" title="Tap to Open | Drag to move" style="
                 display: none;
                 align-items: center;
-                gap: 7px;
+                gap: 6px;
                 background: rgba(15, 23, 42, 0.96);
                 color: #f8fafc;
-                border: 1px solid rgba(148, 163, 184, 0.35);
+                border: 1px solid rgba(148, 163, 184, 0.4);
                 border-radius: 999px;
-                padding: 7px 12px;
+                padding: 8px 12px;
                 box-shadow: 0 6px 18px rgba(0,0,0,0.45);
                 cursor: grab;
                 font-weight: 700;
                 font-size: 12px;
+                touch-action: none;
             ">
                 <span id="pr-mini-dot" style="width:9px;height:9px;border-radius:50%;background:#dc2626;display:inline-block;"></span>
-                <span>⚡ PR Bot</span>
-                <span style="color:#94a3b8;font-size:11px;">[Unhide]</span>
+                <span>⚡ Bot</span>
             </div>
         `;
         document.body.appendChild(hud);
@@ -598,7 +614,7 @@
                 botView.style.display = 'block';
                 logoutBtn.style.display = 'inline-block';
                 userLabelEl.textContent = `👤 ${authCreds?.userId || '-'}`;
-                sheetTodayEl.textContent = `Sheet Today: ${sheetTodayStats.tasks} | $${sheetTodayStats.earned.toFixed(4)}`;
+                sheetTodayEl.textContent = `Sheet: ${sheetTodayStats.tasks} | $${sheetTodayStats.earned.toFixed(4)}`;
             }
 
             toggleBtn.textContent = isRunning ? '⏸ ON' : '▶ OFF';
@@ -609,11 +625,17 @@
             speedBtn.style.color = prof.color;
             statsEl.textContent = `${stats.done} | $${stats.earned.toFixed(4)}`;
 
-            snapBtn.textContent = snapOn
-                ? '📷 Auto-Screenshot: ON ✅ (Click to Stop)'
-                : '📷 Auto-Screenshot: OFF (Click once to Enable)';
-            snapBtn.style.backgroundColor = snapOn ? '#065f46' : '#1e293b';
-            snapBtn.style.color = snapOn ? '#6ee7b7' : '#fbbf24';
+            if (!supportsDisplayCapture) {
+                snapBtn.textContent = '📱 Mobile: Auto (No Cmt) মোডে চালান';
+                snapBtn.style.backgroundColor = '#1e293b';
+                snapBtn.style.color = '#94a3b8';
+            } else {
+                snapBtn.textContent = snapOn
+                    ? '📷 Auto-Screenshot: ON ✅ (Stop)'
+                    : '📷 Auto-Screenshot: OFF (Enable)';
+                snapBtn.style.backgroundColor = snapOn ? '#065f46' : '#1e293b';
+                snapBtn.style.color = snapOn ? '#6ee7b7' : '#fbbf24';
+            }
 
             applyVisibility();
         }
@@ -672,6 +694,13 @@
         }
 
         async function startAutoSnap() {
+            if (!supportsDisplayCapture) {
+                workMode = 'all_nocmt';
+                GM_setValue('pr_work_mode', workMode);
+                setStatus('✅ Switched to Auto (No Cmt)', '#4ade80');
+                updateUI();
+                return false;
+            }
             try {
                 const stream = await navigator.mediaDevices.getDisplayMedia({
                     video: { frameRate: { ideal: 10, max: 15 } },
@@ -840,7 +869,7 @@
             }
         });
 
-        // ---------- Smooth Drag Logic ----------
+        // ---------- Smooth Mobile Touch & Mouse Drag ----------
         let dragging = false;
         let dragMoved = false;
         let dragStartX = 0;
@@ -905,9 +934,10 @@
         document.addEventListener('mousemove', (e) => moveDrag(e.clientX, e.clientY));
         document.addEventListener('touchmove', (e) => {
             if (!dragging) return;
+            e.preventDefault();
             const t = e.touches[0];
             moveDrag(t.clientX, t.clientY);
-        }, { passive: true });
+        }, { passive: false });
         document.addEventListener('mouseup', endDrag);
         document.addEventListener('touchend', endDrag);
         window.addEventListener('resize', clampHudToViewport);
@@ -983,7 +1013,6 @@
 
         updateUI();
 
-        // Auto verify saved credentials on page load
         if (authCreds && authCreds.userId && authCreds.password) {
             loginIdInput.value = authCreds.userId;
             loginPassInput.value = authCreds.password;
@@ -1195,10 +1224,10 @@
                 if (el.hasAttribute('data-net') || el.closest('[data-net], nav, aside')) continue;
 
                 const rect = el.getBoundingClientRect();
-                if (rect.height < 42 || rect.height > 140 || rect.width < 160) continue;
+                if (rect.height < 40 || rect.height > 210 || rect.width < 130) continue;
 
                 const txt = (el.innerText || '').trim();
-                if (!txt || txt.length > 220) continue;
+                if (!txt || txt.length > 240) continue;
                 if (txt.includes('শুরু করুন') || txt.includes('যাচাই করুন') || txt.includes('পরের টাস্ক') || txt.includes('চালু হচ্ছে')) {
                     continue;
                 }
@@ -1298,7 +1327,7 @@
             if (stillLimited) {
                 setIgLimit(stillLimited.durationMs);
                 setStatus(`⏳ IG still limited (${stillLimited.label})`, '#fbbf24');
-                if (workMode === 'all') {
+                if (isDualMode()) {
                     await clickNetTab('github');
                     await sleep(1800);
                 }
@@ -1316,7 +1345,7 @@
 
             if (isIgLimited()) {
                 const dueForIgCheck =
-                    Date.now() >= igLimitUntil || Date.now() - lastIgCheckAt >= (workMode === 'all' ? 40000 : 60000);
+                    Date.now() >= igLimitUntil || Date.now() - lastIgCheckAt >= (isDualMode() ? 40000 : 60000);
 
                 if (dueForIgCheck) {
                     const unlocked = await checkInstagramLimitStatus();
@@ -1325,7 +1354,7 @@
                     return;
                 }
 
-                if (workMode === 'all') {
+                if (isDualMode()) {
                     setStatus(`🔄 Refreshing GH (IG ${formatRemainingShort(igLimitUntil - Date.now())})...`, '#60a5fa');
                     if (isOnGithubTab()) {
                         await clickNetTab('instagram');
@@ -1362,7 +1391,7 @@
                 await sleep(1700);
                 if (!isRunning || !isAuthActive) return;
 
-                if (workMode === 'all' && (hasAnyTaskOnPanel() || findAvailableTaskCard())) {
+                if (isDualMode() && (hasAnyTaskOnPanel() || findAvailableTaskCard())) {
                     setStatus('✅ GitHub task found!', '#4ade80');
                     noTaskSince = 0;
                     return;
@@ -1455,7 +1484,6 @@
             currentReward = 0;
             updateUI();
 
-            // Sync income & remote ON/OFF status with Google Sheet (throttled max once per 8s)
             if (Date.now() - lastSheetSyncAt > 8000) {
                 syncWithGoogleSheet();
             }
@@ -1465,7 +1493,6 @@
             while (true) {
                 const prof = getProfile();
                 try {
-                    // Periodic Google Sheet Heartbeat (checks ON/OFF & syncs pending earnings every 25s, or 8s if pending)
                     if (isAuthActive && authCreds) {
                         const syncInterval = pendingSync.tasks > 0 ? 10000 : 25000;
                         if (Date.now() - lastSheetSyncAt > syncInterval) {
@@ -1485,7 +1512,7 @@
                         resetTaskState();
                         noTaskSince = 0;
 
-                        if (workMode === 'all') {
+                        if (isDualMode()) {
                             setStatus(`⏳ IG Limit (${igLimit.label}) → Switching to GH`, '#fbbf24');
                             await clickNetTab('github');
                             await sleep(1800);
@@ -1504,7 +1531,7 @@
 
                     if (
                         isIgLimited() &&
-                        workMode === 'all' &&
+                        isDualMode() &&
                         stage === 'idle' &&
                         !hasAnyTaskOnPanel() &&
                         (Date.now() >= igLimitUntil || Date.now() - lastIgCheckAt >= 180000)
@@ -1513,7 +1540,7 @@
                         if (unlocked) continue;
                     }
 
-                    // 0. If broken-link confirmation modal is open -> confirm "লিংকটির কথা জানান"
+                    // 0. If broken-link confirmation modal is open -> confirm
                     const reportedModalBtn = getVisible('button[data-go="reported"]');
                     if (reportedModalBtn) {
                         noTaskSince = 0;
@@ -1686,16 +1713,17 @@
 
                             const displayTarget = isGithub ? targetPath.replace(/^\//, '') : targetKey;
                             setStatus(`Opening (${taskType}): ${displayTarget}`, isGithub ? '#60a5fa' : '#38bdf8');
-                            await sleep(rand(prof.clickPre[0], prof.clickPre[1]));
                             openLink.click();
-                            await sleep(150);
+                            await sleep(200);
                             continue;
                         }
 
                         if (stage === 'waiting_ext') {
                             const info = GM_getValue('pr_task_info', null);
                             const elapsed = Date.now() - stageStart;
-                            const waitTimeout = taskType === 'gh_fork' ? Math.max(prof.extTimeout, 20000) : prof.extTimeout;
+                            const baseTimeout = taskType === 'gh_fork' ? Math.max(prof.extTimeout, 24000) : prof.extTimeout;
+                            // Mobile protection: while external tab is open (document.hidden === true), give extra grace time
+                            const waitTimeout = document.hidden ? baseTimeout + 12000 : baseTimeout;
 
                             if (info && info.status === 'rate_limited') {
                                 isRunning = false;
@@ -1765,7 +1793,7 @@
                                 continue;
                             }
 
-                            if (Date.now() - stageStart > 1600) {
+                            if (Date.now() - stageStart > 1800) {
                                 const maxRetries = isGithub ? 3 : 2;
                                 if (verifyAttempts < maxRetries) {
                                     verifyAttempts += 1;
@@ -1884,7 +1912,6 @@
                             });
 
                             setStatus(`Opening IG Comment: ${target.key}`, '#38bdf8');
-                            await sleep(rand(prof.clickPre[0], prof.clickPre[1]));
                             if (commentLink) commentLink.click();
                             await sleep(200);
                             continue;
@@ -1941,7 +1968,7 @@
                                     await sleep(300);
                                 }
                                 stage = 'waiting_screenshot';
-                                setStatus('📸 Paste screenshot (Ctrl+V)...', '#fbbf24');
+                                setStatus('📸 Upload Screenshot manually!', '#fbbf24');
                                 continue;
                             }
 
@@ -1965,7 +1992,7 @@
                                 reportBtn.click();
                                 await sleep(300);
                             }
-                            setStatus('📸 Enable Auto-Snap or Ctrl+V', '#fbbf24');
+                            setStatus('📸 স্ক্রিনশট আপলোড করুন', '#fbbf24');
                             await sleep(250);
                             continue;
                         }
@@ -2031,7 +2058,7 @@
     }
 
     // ==========================================
-    // PART 2: INSTAGRAM TURBO EXECUTOR
+    // PART 2: INSTAGRAM MOBILE + DESKTOP EXECUTOR
     // ==========================================
     if (host.includes('instagram.com')) {
         const isRunning = GM_getValue('pr_auto_running', false);
@@ -2042,7 +2069,7 @@
             !taskInfo ||
             taskInfo.platform !== 'instagram' ||
             taskInfo.status !== 'pending' ||
-            Date.now() - taskInfo.timestamp > 35000
+            Date.now() - taskInfo.timestamp > 45000
         ) {
             return;
         }
@@ -2070,16 +2097,32 @@
             return phrases.some((p) => bodyTxt.includes(p.toLowerCase()));
         }
 
-        function findHeaderButton(regex) {
-            const btns = Array.from(document.querySelectorAll('header button, header [role="button"]'));
-            return btns.find((b) => isVisible(b) && regex.test((b.innerText || b.textContent || '').trim())) || null;
+        // Works on both Desktop (<header>) and Mobile (<main>/<section>) IG layouts
+        function findFollowActionButton(regex) {
+            const headerBtns = Array.from(document.querySelectorAll('header button, header [role="button"]'));
+            const matchHeader = headerBtns.find(
+                (b) => isVisible(b) && regex.test((b.innerText || b.textContent || '').trim())
+            );
+            if (matchHeader) return matchHeader;
+
+            const mainBtns = Array.from(document.querySelectorAll('main button, main [role="button"], section button, section [role="button"]'));
+            return (
+                mainBtns.find((b) => {
+                    if (!isVisible(b) || b.closest('[role="dialog"]')) return false;
+                    const rect = b.getBoundingClientRect();
+                    if (rect.top < 0 || rect.top > window.innerHeight * 0.8) return false;
+                    return regex.test((b.innerText || b.textContent || '').trim());
+                }) || null
+            );
         }
 
-        function findMainHeartButton(ariaLabel) {
-            const svgs = Array.from(document.querySelectorAll(`svg[aria-label="${ariaLabel}"]`));
+        function findMainHeartButton(ariaRegex) {
+            const svgs = Array.from(document.querySelectorAll('svg[aria-label]'));
             for (const svg of svgs) {
+                const label = svg.getAttribute('aria-label') || '';
+                if (!ariaRegex.test(label)) continue;
                 const rect = svg.getBoundingClientRect();
-                if (rect.width >= 18 && rect.height >= 18) {
+                if (rect.width >= 16 && rect.height >= 16 && rect.top >= -20 && rect.top <= window.innerHeight + 20) {
                     const btn = svg.closest('button, [role="button"]');
                     if (btn && isVisible(btn)) return btn;
                 }
@@ -2087,7 +2130,7 @@
             return null;
         }
 
-        function showIgBanner(msg, bg = '#16a34a') {
+        function showIgBanner(msg, bg = '#16a34a', showCloseBtn = false) {
             let banner = document.getElementById('pr-ig-toast');
             if (!banner) {
                 banner = document.createElement('div');
@@ -2095,7 +2138,8 @@
                 banner.style.cssText = `
                     position: fixed;
                     bottom: 16px;
-                    left: 16px;
+                    left: 12px;
+                    right: 12px;
                     z-index: 999999;
                     padding: 10px 14px;
                     border-radius: 10px;
@@ -2104,11 +2148,26 @@
                     font-size: 13px;
                     font-weight: 700;
                     box-shadow: 0 6px 20px rgba(0,0,0,0.45);
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 8px;
                 `;
                 document.body.appendChild(banner);
             }
             banner.style.backgroundColor = bg;
-            banner.textContent = msg;
+            banner.innerHTML = '';
+            const span = document.createElement('span');
+            span.textContent = msg;
+            banner.appendChild(span);
+
+            if (showCloseBtn) {
+                const cBtn = document.createElement('button');
+                cBtn.textContent = 'Close Tab';
+                cBtn.style.cssText = 'background:#fff;color:#111;border:none;border-radius:6px;padding:6px 10px;font-weight:700;cursor:pointer;flex-shrink:0;';
+                cBtn.onclick = safeCloseWindow;
+                banner.appendChild(cBtn);
+            }
         }
 
         async function finishTask(status = 'done', customDelay = null, shouldClose = true) {
@@ -2116,7 +2175,12 @@
             await sleep(d);
             taskInfo.status = status;
             GM_setValue('pr_task_info', taskInfo);
-            if (shouldClose) window.close();
+            if (shouldClose) {
+                safeCloseWindow();
+                setTimeout(() => {
+                    showIgBanner('✅ টাস্ক সম্পন্ন! অটো ক্লোজ না হলে ট্যাবটি বন্ধ করুন।', '#16a34a', true);
+                }, 1500);
+            }
         }
 
         async function triggerAutoCaptureAndClose() {
@@ -2131,7 +2195,7 @@
                 const latest = GM_getValue('pr_task_info', null);
                 if (latest && latest.status === 'captured') {
                     await sleep(100);
-                    window.close();
+                    safeCloseWindow();
                     return;
                 }
                 if (latest && latest.status === 'capture_failed') {
@@ -2142,14 +2206,15 @@
 
             taskInfo.status = 'comment_posted';
             GM_setValue('pr_task_info', taskInfo);
-            showIgBanner('⚠️ Auto-Snap মেলেনি—Screenshot (Win+Shift+S) নিয়ে pr.social-এ Ctrl+V দিন।', '#d97706');
+            showIgBanner('📸 কমেন্ট হয়েছে! স্ক্রিনশট নিয়ে pr.social-এ আপলোড করুন।', '#d97706', true);
         }
 
         async function postIgComment(commentText) {
             const startTime = Date.now();
             let posted = false;
+            let openedCommentDrawer = false;
 
-            while (Date.now() - startTime < 22000) {
+            while (Date.now() - startTime < 26000) {
                 if (hasPageText(['try again later', 'we restrict certain activity', 'action was blocked'])) {
                     await finishTask('rate_limited', 50, true);
                     return;
@@ -2161,7 +2226,7 @@
                 }
 
                 if (
-                    Date.now() - startTime > 500 &&
+                    Date.now() - startTime > 600 &&
                     hasPageText([
                         "sorry, this page isn't available",
                         'the link you followed may be broken',
@@ -2178,10 +2243,25 @@
                         document.querySelector('form textarea[placeholder*="comment" i]') ||
                         document.querySelector('form textarea');
 
+                    // Mobile IG: tap comment icon if textarea is collapsed
+                    if ((!textarea || !isVisible(textarea)) && !openedCommentDrawer && Date.now() - startTime > 1200) {
+                        const cmtSvg = Array.from(document.querySelectorAll('svg[aria-label]')).find((s) =>
+                            /^(Comment|মন্তব্য)$/i.test(s.getAttribute('aria-label') || '')
+                        );
+                        const cmtBtn = cmtSvg ? cmtSvg.closest('button, a, [role="button"]') : null;
+                        if (cmtBtn && isVisible(cmtBtn)) {
+                            cmtBtn.click();
+                            openedCommentDrawer = true;
+                            await sleep(500);
+                            continue;
+                        }
+                    }
+
                     if (textarea && isVisible(textarea)) {
+                        textarea.scrollIntoView({ block: 'center' });
                         textarea.focus();
                         textarea.click();
-                        await sleep(140);
+                        await sleep(160);
 
                         textarea =
                             document.querySelector('form textarea[aria-label*="comment" i]') ||
@@ -2196,7 +2276,7 @@
                             setter.call(textarea, commentText);
                             textarea.dispatchEvent(new Event('input', { bubbles: true }));
                             textarea.dispatchEvent(new Event('change', { bubbles: true }));
-                            await sleep(220);
+                            await sleep(240);
 
                             const form = textarea.closest('form') || textarea.parentElement?.parentElement;
                             const postBtn = form
@@ -2212,7 +2292,7 @@
                             if (postBtn) {
                                 postBtn.click();
                                 posted = true;
-                                await sleep(1200);
+                                await sleep(1300);
                                 continue;
                             }
                         }
@@ -2229,13 +2309,13 @@
                         } else {
                             taskInfo.status = 'comment_posted';
                             GM_setValue('pr_task_info', taskInfo);
-                            showIgBanner('✅ কমেন্ট পোস্ট হয়েছে! Auto-Snap চালু না থাকলে Screenshot নিন।', '#16a34a');
+                            showIgBanner('✅ কমেন্ট পোস্ট হয়েছে! স্ক্রিনশট নিয়ে pr.social-এ আপলোড করুন।', '#16a34a', true);
                         }
                         return;
                     }
                 }
 
-                await sleep(150);
+                await sleep(160);
             }
 
             if (posted) {
@@ -2244,7 +2324,7 @@
                 } else {
                     taskInfo.status = 'comment_posted';
                     GM_setValue('pr_task_info', taskInfo);
-                    showIgBanner('✅ কমেন্ট হয়েছে! Screenshot নিয়ে pr.social-এ Ctrl+V দিন।', '#2563eb');
+                    showIgBanner('✅ কমেন্ট হয়েছে! স্ক্রিনশট নিয়ে pr.social-এ আপলোড করুন।', '#2563eb', true);
                 }
             }
         }
@@ -2270,7 +2350,7 @@
                 }
 
                 if (
-                    Date.now() - startTime > 350 &&
+                    Date.now() - startTime > 450 &&
                     hasPageText([
                         "sorry, this page isn't available",
                         'the link you followed may be broken',
@@ -2282,30 +2362,32 @@
                 }
 
                 if (taskInfo.taskType === 'follow') {
-                    const doneBtn = findHeaderButton(/^(Following|Requested|অনুসরণ করছেন)$/i);
+                    const doneBtn = findFollowActionButton(/^(Following|Requested|অনুসরণ করছেন)$/i);
                     if (doneBtn) {
                         await finishTask('done');
                         return;
                     }
 
-                    const followBtn = findHeaderButton(/^(Follow|Follow Back|ফলো করুন)$/i);
-                    if (followBtn && (!clickedAt || Date.now() - clickedAt > 2200)) {
+                    const followBtn = findFollowActionButton(/^(Follow|Follow Back|ফলো করুন)$/i);
+                    if (followBtn && (!clickedAt || Date.now() - clickedAt > 2400)) {
                         await sleep(rand(prof.extPreClick[0], prof.extPreClick[1]));
+                        followBtn.scrollIntoView({ block: 'center' });
                         followBtn.click();
                         clickedAt = Date.now();
                     }
                 }
 
                 if (taskInfo.taskType === 'like') {
-                    const unlikeBtn = findMainHeartButton('Unlike');
+                    const unlikeBtn = findMainHeartButton(/^(Unlike|অপছন্দ)$/i);
                     if (unlikeBtn) {
                         await finishTask('done');
                         return;
                     }
 
-                    const likeBtn = findMainHeartButton('Like');
-                    if (likeBtn && (!clickedAt || Date.now() - clickedAt > 2200)) {
+                    const likeBtn = findMainHeartButton(/^(Like|পছন্দ)$/i);
+                    if (likeBtn && (!clickedAt || Date.now() - clickedAt > 2400)) {
                         await sleep(rand(prof.extPreClick[0], prof.extPreClick[1]));
+                        likeBtn.scrollIntoView({ block: 'center' });
                         likeBtn.click();
                         clickedAt = Date.now();
                     }
@@ -2321,7 +2403,7 @@
     }
 
     // ==========================================
-    // PART 3: GITHUB TURBO STAR, FOLLOW & FORK
+    // PART 3: GITHUB MOBILE + DESKTOP STAR, FOLLOW & FORK
     // ==========================================
     if (host === 'github.com') {
         const isRunning = GM_getValue('pr_auto_running', false);
@@ -2332,7 +2414,7 @@
             !taskInfo ||
             taskInfo.platform !== 'github' ||
             taskInfo.status !== 'pending' ||
-            Date.now() - taskInfo.timestamp > 35000
+            Date.now() - taskInfo.timestamp > 45000
         ) {
             return;
         }
@@ -2361,13 +2443,20 @@
             await sleep(d);
             taskInfo.status = status;
             GM_setValue('pr_task_info', taskInfo);
-            window.close();
+            safeCloseWindow();
+            setTimeout(() => {
+                const toast = document.createElement('div');
+                toast.textContent = '✅ GitHub টাস্ক সম্পন্ন! এই ট্যাবটি বন্ধ করুন।';
+                toast.style.cssText = 'position:fixed;bottom:14px;left:12px;right:12px;z-index:999999;background:#16a34a;color:#fff;padding:10px 14px;border-radius:10px;font-weight:700;text-align:center;';
+                toast.onclick = safeCloseWindow;
+                document.body.appendChild(toast);
+            }, 1500);
         }
 
         async function executeGhTask() {
             const prof = SPEED_PROFILES[taskInfo.speedMode] || SPEED_PROFILES.turbo;
             const startTime = Date.now();
-            const maxWait = taskInfo.taskType === 'gh_fork' ? 18000 : Math.min(prof.extTimeout, 12000);
+            const maxWait = taskInfo.taskType === 'gh_fork' ? 22000 : Math.min(prof.extTimeout, 15000);
             let clickedAt = 0;
             let forkBtnClickedAt = 0;
             let createForkClickedAt = 0;
@@ -2393,8 +2482,11 @@
                     return;
                 }
 
+                // Mobile + Desktop reliable login check
+                const userMeta = document.querySelector('meta[name="user-login"]');
+                const loggedUser = userMeta ? (userMeta.getAttribute('content') || '').trim() : null;
                 const signInLink = getVisible('a[href^="/login"]');
-                if (signInLink && !getVisible('button[aria-label="Open user navigation menu"], img.avatar')) {
+                if ((userMeta && !loggedUser) || (signInLink && !getVisible('button[aria-label="Open user navigation menu"], img.avatar'))) {
                     await finishGhTask('auth_error', 50);
                     return;
                 }
@@ -2438,13 +2530,14 @@
                             await sleep(rand(prof.extPreClick[0], prof.extPreClick[1]));
                             taskInfo.forkSubmitted = true;
                             GM_setValue('pr_task_info', taskInfo);
+                            createBtn.scrollIntoView({ block: 'center' });
                             createBtn.click();
                             createForkClickedAt = Date.now();
                         }
                     } else {
                         const forkBtn =
                             getVisible('a[data-testid="fork-button"]') ||
-                            getVisible(`a[href$="/fork"]`) ||
+                            getVisible('a[href$="/fork"]') ||
                             Array.from(document.querySelectorAll('a, button')).find(
                                 (el) =>
                                     isVisible(el) &&
@@ -2454,58 +2547,78 @@
 
                         if (forkBtn && (!forkBtnClickedAt || Date.now() - forkBtnClickedAt > 3000)) {
                             await sleep(rand(prof.extPreClick[0], prof.extPreClick[1]));
+                            forkBtn.scrollIntoView({ block: 'center' });
                             forkBtn.click();
                             forkBtnClickedAt = Date.now();
-                        } else if (!forkBtn && !forkBtnClickedAt && elapsed > 3500) {
-                            await finishGhTask('broken', 50);
-                            return;
+                        } else if (!forkBtn && !forkBtnClickedAt && elapsed > 2200) {
+                            // On narrow mobile screens, Fork button may be inside an overflow menu; navigate directly if repo loaded
+                            const hiddenForkLink = document.querySelector('a[href$="/fork"]');
+                            if (hiddenForkLink && hiddenForkLink.href) {
+                                forkBtnClickedAt = Date.now();
+                                window.location.href = hiddenForkLink.href;
+                            } else if (elapsed > 4500) {
+                                await finishGhTask('broken', 50);
+                                return;
+                            }
                         }
                     }
                 } else if (taskInfo.taskType === 'gh_star') {
+                    const unstarFormBtn = getVisible('form[action$="/unstar"] button, form[action*="/unstar"] button[type="submit"]');
                     const scopeButtons = Array.from(
-                        document.querySelectorAll('#repository-details-container button, ul.pagehead-actions button, button')
+                        document.querySelectorAll('#repository-details-container button, ul.pagehead-actions button, main button, button')
                     ).filter(isVisible);
 
-                    const starredBtn = scopeButtons.find((btn) => {
-                        const hasFill = btn.querySelector('svg.octicon-star-fill');
-                        const labelEl = btn.querySelector('span[data-component="text"] > span:first-child, .js-toggler-target');
-                        const txt = labelEl ? labelEl.textContent.trim() : '';
-                        return hasFill || txt === 'Starred' || txt === 'Unstar';
-                    });
+                    const starredBtn =
+                        unstarFormBtn ||
+                        scopeButtons.find((btn) => {
+                            const hasFill = btn.querySelector('svg.octicon-star-fill');
+                            const labelEl = btn.querySelector('span[data-component="text"] > span:first-child, .js-toggler-target');
+                            const txt = labelEl ? labelEl.textContent.trim() : btn.innerText.trim().split(/\s+/)[0];
+                            return hasFill || txt === 'Starred' || txt === 'Unstar';
+                        });
 
                     if (starredBtn) {
                         await finishGhTask('done');
                         return;
                     }
 
-                    const starBtn = scopeButtons.find((btn) => {
-                        const hasStarIcon = btn.querySelector('svg.octicon-star');
-                        const labelEl = btn.querySelector('span[data-component="text"] > span:first-child, .js-toggler-target');
-                        const txt = labelEl ? labelEl.textContent.trim() : btn.innerText.trim().split(/\s+/)[0];
-                        return hasStarIcon && txt === 'Star';
-                    });
+                    const starFormBtn = getVisible('form[action$="/star"] button, form[action*="/star"] button[type="submit"]');
+                    const starBtn =
+                        starFormBtn ||
+                        scopeButtons.find((btn) => {
+                            const hasStarIcon = btn.querySelector('svg.octicon-star');
+                            const labelEl = btn.querySelector('span[data-component="text"] > span:first-child, .js-toggler-target');
+                            const txt = labelEl ? labelEl.textContent.trim() : btn.innerText.trim().split(/\s+/)[0];
+                            return hasStarIcon && txt === 'Star';
+                        });
 
-                    if (starBtn && (!clickedAt || Date.now() - clickedAt > 2000)) {
+                    if (starBtn && (!clickedAt || Date.now() - clickedAt > 2200)) {
                         await sleep(rand(prof.extPreClick[0], prof.extPreClick[1]));
+                        starBtn.scrollIntoView({ block: 'center' });
                         starBtn.click();
                         clickedAt = Date.now();
-                    } else if (!starBtn && !clickedAt && elapsed > 3500) {
+                    } else if (!starBtn && !clickedAt && elapsed > 4000) {
                         await finishGhTask('broken', 50);
                         return;
                     }
                 } else {
-                    const unfollowInput = getVisible('input[type="submit"][name="commit"][value="Unfollow"]');
-                    if (unfollowInput) {
+                    const unfollowBtn =
+                        getVisible('input[type="submit"][name="commit"][value="Unfollow"]') ||
+                        getVisible('form[action*="/unfollow"] input[type="submit"], form[action*="/unfollow"] button');
+                    if (unfollowBtn) {
                         await finishGhTask('done');
                         return;
                     }
 
-                    const followInput = getVisible('input[type="submit"][name="commit"][value="Follow"]');
-                    if (followInput && (!clickedAt || Date.now() - clickedAt > 2000)) {
+                    const followBtn =
+                        getVisible('input[type="submit"][name="commit"][value="Follow"]') ||
+                        getVisible('form[action*="/follow"] input[type="submit"], form[action*="/follow"] button');
+                    if (followBtn && (!clickedAt || Date.now() - clickedAt > 2200)) {
                         await sleep(rand(prof.extPreClick[0], prof.extPreClick[1]));
-                        followInput.click();
+                        followBtn.scrollIntoView({ block: 'center' });
+                        followBtn.click();
                         clickedAt = Date.now();
-                    } else if (!followInput && !clickedAt && elapsed > 3500) {
+                    } else if (!followBtn && !clickedAt && elapsed > 4000) {
                         await finishGhTask('broken', 50);
                         return;
                     }
