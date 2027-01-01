@@ -1,12 +1,16 @@
 // ==UserScript==
 // @name         PR.SOCIAL All-in-One Smart Auto Bot (Sheet Controlled Mobile Mises Pro)
 // @namespace    http://tampermonkey.net/
-// @version      5.1
-// @description  Mobile Mises Edition: Google Sheet Controlled Automation (User Auth, Remote ON/OFF, Daily Income Sync + IG/GH Star/Follow/Fork)
+// @version      5.4
+// @description  Mobile Mises Edition: Google Sheet Controlled Automation (User Auth, Smart Expiry Status, Remote ON/OFF, Daily Income Sync + Smart IG/GH/TikTok Rotation & Limit Manager)
 // @match        https://pr.social/*
 // @match        https://*.instagram.com/*
 // @match        https://instagram.com/*
 // @match        https://github.com/*
+// @match        https://*.tiktok.com/*
+// @match        https://tiktok.com/*
+// @match        https://vt.tiktok.com/*
+// @match        https://vm.tiktok.com/*
 // @run-at       document-end
 // @grant        GM_setValue
 // @grant        GM_getValue
@@ -28,6 +32,13 @@
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
     const supportsDisplayCapture = !!(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
+
+    const PLATFORMS = ['instagram', 'github', 'tiktok'];
+    const PLAT_META = {
+        instagram: { short: 'IG', name: 'Instagram', color: '#38bdf8' },
+        github: { short: 'GH', name: 'GitHub', color: '#60a5fa' },
+        tiktok: { short: 'TT', name: 'TikTok', color: '#f472b6' }
+    };
 
     const SPEED_PROFILES = {
         turbo: {
@@ -71,11 +82,13 @@
     const SPEED_ORDER = ['turbo', 'fast', 'safe'];
     const WORK_MODES = [
         { key: 'all_nocmt', label: 'Auto (No Cmt)' },
-        { key: 'all', label: 'All (IG+GH)' },
+        { key: 'all', label: 'All (IG+GH+TT)' },
         { key: 'ig_all', label: 'IG Only' },
         { key: 'ig_fl', label: 'IG (F+L)' },
         { key: 'ig_f', label: 'IG Follow' },
-        { key: 'gh', label: 'GH Only' }
+        { key: 'gh', label: 'GH Only' },
+        { key: 'tt', label: 'TT Only' },
+        { key: 'tt_f', label: 'TT Follow' }
     ];
 
     function isVisible(el) {
@@ -100,6 +113,11 @@
             await sleep(pollMs);
         }
         return false;
+    }
+
+    function normalizeDigits(str) {
+        const bn = '০১২৩৪৫৬৭৮৯';
+        return String(str || '').replace(/[০-৯]/g, (d) => bn.indexOf(d));
     }
 
     function parseIgTarget(urlStr) {
@@ -136,15 +154,66 @@
         }
     }
 
-    function parseLimitDurationMs(txt) {
+    function parseTtTarget(urlStr, hintText = '') {
+        try {
+            const u = new URL(urlStr);
+            const h = u.hostname.toLowerCase();
+            const parts = u.pathname.split('/').filter(Boolean);
+
+            if (h.startsWith('vt.') || h.startsWith('vm.')) {
+                const isLike = /লাইক|like/i.test(hintText);
+                return {
+                    type: isLike ? 'tt_like' : 'tt_follow',
+                    key: (parts[0] || '').toLowerCase(),
+                    user: '',
+                    isShort: true
+                };
+            }
+
+            if (!parts.length) return { type: 'unknown', key: '', user: '', isShort: false };
+
+            const videoIdx = parts.findIndex((p) => p.toLowerCase() === 'video' || p.toLowerCase() === 'photo');
+            if (videoIdx !== -1 && parts[videoIdx + 1]) {
+                const user = parts[0].startsWith('@') ? parts[0].slice(1).toLowerCase() : '';
+                return {
+                    type: 'tt_like',
+                    key: parts[videoIdx + 1].toLowerCase(),
+                    user,
+                    isShort: false
+                };
+            }
+
+            if (parts[0].startsWith('@')) {
+                return {
+                    type: 'tt_follow',
+                    key: parts[0].slice(1).toLowerCase(),
+                    user: parts[0].slice(1).toLowerCase(),
+                    isShort: false
+                };
+            }
+
+            const isLike = /লাইক|like/i.test(hintText);
+            return {
+                type: isLike ? 'tt_like' : 'tt_follow',
+                key: parts[0].toLowerCase(),
+                user: '',
+                isShort: false
+            };
+        } catch {
+            return { type: 'unknown', key: '', user: '', isShort: false };
+        }
+    }
+
+    function parseLimitDurationMs(rawTxt) {
+        const txt = normalizeDigits(rawTxt);
         let ms = 0;
-        const hrMatch = txt.match(/(\d+)\s*(?:ঘণ্টা|ঘন্টা)/);
-        const minMatch = txt.match(/(\d+)\s*মিনিট/);
-        const secMatch = txt.match(/(\d+)\s*সেকেন্ড/);
+        const hrMatch = txt.match(/(\d+)\s*(?:ঘণ্টা|ঘন্টা|hours?|hrs?)/i);
+        const minMatch = txt.match(/(\d+)\s*(?:মিনিট|minutes?|mins?)/i);
+        const secMatch = txt.match(/(\d+)\s*(?:সেকেন্ড|seconds?|secs?)/i);
         if (hrMatch) ms += parseInt(hrMatch[1], 10) * 3600000;
         if (minMatch) ms += parseInt(minMatch[1], 10) * 60000;
         if (secMatch) ms += parseInt(secMatch[1], 10) * 1000;
-        return ms > 0 ? ms : 10 * 60000;
+        return ms > 0 ? ms : 15 * 60000;
     }
 
     function formatRemainingShort(ms) {
@@ -169,10 +238,11 @@
     // PART 1: PR.SOCIAL UNIFIED CONTROLLER + SHEET AUTH
     // ==========================================
     if (host.includes('pr.social')) {
-        let authCreds = GM_getValue('pr_sheet_creds', null); // { userId, password }
+        let authCreds = GM_getValue('pr_sheet_creds', null);
         let isAuthActive = false;
         let authErrorMsg = '';
         let sheetTodayStats = { tasks: 0, earned: 0 };
+        let expiryInfo = { statusText: '', daysLeft: null, dateStr: '', isExpired: false };
         let pendingSync = GM_getValue('pr_pending_sync', { tasks: 0, earned: 0 });
         let lastSheetSyncAt = 0;
         let isSyncingSheet = false;
@@ -185,8 +255,20 @@
         if (!SPEED_PROFILES[speedMode]) speedMode = 'turbo';
 
         let stats = GM_getValue('pr_stats', { done: 0, earned: 0 });
-        let igLimitUntil = GM_getValue('pr_ig_limit_until', 0);
-        let lastIgCheckAt = 0;
+
+        let platformLimits = GM_getValue('pr_platform_limits', {
+            instagram: 0,
+            github: 0,
+            tiktok: 0
+        });
+        if (!platformLimits || typeof platformLimits !== 'object') {
+            platformLimits = { instagram: 0, github: 0, tiktok: 0 };
+        }
+        const legacyIgLimit = GM_getValue('pr_ig_limit_until', 0);
+        if (legacyIgLimit > (platformLimits.instagram || 0)) {
+            platformLimits.instagram = legacyIgLimit;
+            GM_setValue('pr_platform_limits', platformLimits);
+        }
 
         let isHidden = GM_getValue('pr_hud_hidden', false);
         let isFullHidden = GM_getValue('pr_hud_full_hidden', false);
@@ -203,6 +285,8 @@
         let lastNetRefreshAt = 0;
         let lastClickedCardSig = '';
         let lastClickedCardAt = 0;
+        let lastLimitUiTick = 0;
+        let lastVisitedPlat = '';
 
         let snapStream = null;
         let snapVideo = null;
@@ -210,6 +294,59 @@
 
         function isDualMode() {
             return workMode === 'all' || workMode === 'all_nocmt';
+        }
+
+        function isTtOnlyMode() {
+            return workMode === 'tt' || workMode === 'tt_f';
+        }
+
+        function getAllowedPlatforms() {
+            if (isDualMode()) return ['instagram', 'github', 'tiktok'];
+            if (workMode === 'gh') return ['github'];
+            if (isTtOnlyMode()) return ['tiktok'];
+            return ['instagram'];
+        }
+
+        function isPlatLimited(plat) {
+            return (platformLimits[plat] || 0) > Date.now();
+        }
+
+        function getReadyPlatforms() {
+            return getAllowedPlatforms().filter((p) => !isPlatLimited(p));
+        }
+
+        function getSoonestLimitedPlatform() {
+            const limited = getAllowedPlatforms()
+                .filter((p) => isPlatLimited(p))
+                .map((p) => ({ plat: p, until: platformLimits[p] || 0 }))
+                .sort((a, b) => a.until - b.until);
+            return limited[0] || null;
+        }
+
+        function setPlatLimit(plat, durationMs) {
+            if (!PLATFORMS.includes(plat)) return;
+            const until = Date.now() + Math.max(30000, durationMs);
+            platformLimits[plat] = until;
+            GM_setValue('pr_platform_limits', platformLimits);
+            if (plat === 'instagram') GM_setValue('pr_ig_limit_until', until);
+            updateLimitBadge();
+        }
+
+        function clearPlatLimit(plat) {
+            if (!PLATFORMS.includes(plat)) return;
+            if ((platformLimits[plat] || 0) !== 0) {
+                platformLimits[plat] = 0;
+                GM_setValue('pr_platform_limits', platformLimits);
+                if (plat === 'instagram') GM_setValue('pr_ig_limit_until', 0);
+                updateLimitBadge();
+            }
+        }
+
+        function clearAllPlatLimits() {
+            platformLimits = { instagram: 0, github: 0, tiktok: 0 };
+            GM_setValue('pr_platform_limits', platformLimits);
+            GM_setValue('pr_ig_limit_until', 0);
+            updateLimitBadge();
         }
 
         function isWebAppConfigured() {
@@ -283,6 +420,12 @@
                     tasks: Number(res.todayTasks || 0),
                     earned: Number(res.todayEarned || 0)
                 };
+                expiryInfo = {
+                    statusText: String(res.expiryStatus || res.message || ''),
+                    daysLeft: res.daysLeft === undefined ? null : res.daysLeft,
+                    dateStr: String(res.expiryDate || ''),
+                    isExpired: false
+                };
                 updateUI();
                 return res;
             }
@@ -296,6 +439,12 @@
                 isAuthActive = false;
                 isRunning = false;
                 GM_setValue('pr_auto_running', false);
+                expiryInfo = {
+                    statusText: String(res.expiryStatus || res.message || ''),
+                    daysLeft: res.daysLeft === undefined ? null : res.daysLeft,
+                    dateStr: String(res.expiryDate || ''),
+                    isExpired: res.reason === 'EXPIRED' || res.reason === 'INVALID_EXPIRY'
+                };
                 authErrorMsg = res.message || 'Account turned OFF by Admin';
                 updateUI();
                 return res;
@@ -307,6 +456,7 @@
                 GM_setValue('pr_auto_running', false);
                 authCreds = null;
                 GM_setValue('pr_sheet_creds', null);
+                expiryInfo = { statusText: '', daysLeft: null, dateStr: '', isExpired: false };
                 authErrorMsg = res.message || 'Invalid User ID or Password';
                 updateUI();
                 return res;
@@ -325,28 +475,14 @@
             return !!(t && t.readyState === 'live');
         }
 
-        function isIgLimited() {
-            return igLimitUntil > Date.now();
-        }
-
-        function setIgLimit(durationMs) {
-            igLimitUntil = Date.now() + durationMs;
-            lastIgCheckAt = Date.now();
-            GM_setValue('pr_ig_limit_until', igLimitUntil);
-        }
-
-        function clearIgLimit() {
-            if (igLimitUntil !== 0) {
-                igLimitUntil = 0;
-                GM_setValue('pr_ig_limit_until', 0);
-            }
-        }
-
         function isTaskAllowed(platform, taskType) {
-            if (platform !== 'instagram' && platform !== 'github') return false;
+            if (!PLATFORMS.includes(platform)) return false;
+            if (isPlatLimited(platform)) return false;
             if (workMode === 'all') return true;
             if (workMode === 'all_nocmt') return !(platform === 'instagram' && taskType === 'comment');
             if (workMode === 'gh') return platform === 'github';
+            if (workMode === 'tt') return platform === 'tiktok';
+            if (workMode === 'tt_f') return platform === 'tiktok' && taskType === 'tt_follow';
             if (platform !== 'instagram') return false;
             if (workMode === 'ig_all') return true;
             if (workMode === 'ig_fl') return taskType === 'follow' || taskType === 'like';
@@ -400,7 +536,7 @@
                         <span id="pr-stats-badge" style="background:#1e293b;padding:2px 6px;border-radius:6px;color:#4ade80;font-weight:600;font-size:11px;">
                             0 | $0.0000
                         </span>
-                        <button id="pr-clear-btn" title="Clear local counter" style="
+                        <button id="pr-clear-btn" title="Clear local counter & limits" style="
                             background: #1e293b;
                             color: #f87171;
                             border: 1px solid rgba(248,113,113,0.3);
@@ -455,6 +591,7 @@
                         margin-bottom:8px;
                         color:#fbbf24;
                         font-size:11px;
+                        line-height:1.35;
                     ">🔐 Google Sheet User ID ও Password দিন</div>
                     <input id="pr-login-id" type="text" placeholder="User ID" style="
                         width:100%;box-sizing:border-box;margin-bottom:6px;padding:8px 10px;
@@ -484,15 +621,45 @@
                         text-overflow: ellipsis;
                         font-size: 11.5px;
                     ">Status: Idle</div>
+                    <div id="pr-limit-bar" style="
+                        display: none;
+                        background: rgba(120, 53, 15, 0.35);
+                        border: 1px solid rgba(251, 191, 36, 0.35);
+                        border-radius: 6px;
+                        padding: 3px 7px;
+                        margin-bottom: 5px;
+                        color: #fde68a;
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        white-space: nowrap;
+                        overflow: hidden;
+                        text-overflow: ellipsis;
+                    "></div>
                     <div id="pr-sheet-info" style="
                         font-size: 10.5px;
                         color: #94a3b8;
                         margin-bottom: 7px;
                         display: flex;
-                        justify-content: space-between;
+                        flex-direction: column;
+                        gap: 4px;
                     ">
-                        <span id="pr-user-label">👤 -</span>
-                        <span id="pr-sheet-today">Sheet: 0 | $0.0000</span>
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                            <span id="pr-user-label" style="white-space:nowrap;">👤 -</span>
+                            <span id="pr-sheet-date" style="white-space:nowrap;color:#64748b;font-size:10px;"></span>
+                        </div>
+                        <div id="pr-sheet-today" style="
+                            background: rgba(15, 23, 42, 0.9);
+                            border: 1px solid rgba(148, 163, 184, 0.25);
+                            border-radius: 6px;
+                            padding: 4px 7px;
+                            font-size: 10.5px;
+                            font-weight: 700;
+                            color: #cbd5e1;
+                            line-height: 1.3;
+                            text-align: center;
+                            white-space: normal;
+                            word-break: break-word;
+                        ">Sheet: লোড হচ্ছে...</div>
                     </div>
                     <div style="display:flex;gap:5px;margin-bottom:6px;">
                         <button id="pr-toggle-btn" style="flex:1;padding:9px 5px;border:none;border-radius:8px;font-weight:700;cursor:pointer;color:#fff;font-size:12px;"></button>
@@ -547,7 +714,9 @@
         const loginBtn = hud.querySelector('#pr-login-btn');
 
         const botView = hud.querySelector('#pr-bot-view');
+        const limitBarEl = hud.querySelector('#pr-limit-bar');
         const userLabelEl = hud.querySelector('#pr-user-label');
+        const sheetDateEl = hud.querySelector('#pr-sheet-date');
         const sheetTodayEl = hud.querySelector('#pr-sheet-today');
         const toggleBtn = hud.querySelector('#pr-toggle-btn');
         const modeBtn = hud.querySelector('#pr-mode-btn');
@@ -562,6 +731,23 @@
 
         function getWorkModeObj() {
             return WORK_MODES.find((m) => m.key === workMode) || WORK_MODES[0];
+        }
+
+        function updateLimitBadge() {
+            const parts = [];
+            for (const p of PLATFORMS) {
+                if (isPlatLimited(p)) {
+                    const rem = formatRemainingShort(platformLimits[p] - Date.now());
+                    parts.push(`${PLAT_META[p].short}: ${rem}`);
+                }
+            }
+            if (parts.length > 0 && isAuthActive) {
+                limitBarEl.style.display = 'block';
+                limitBarEl.textContent = `🚫 Limit: ${parts.join(' | ')}`;
+            } else {
+                limitBarEl.style.display = 'none';
+                limitBarEl.textContent = '';
+            }
         }
 
         function clampHudToViewport() {
@@ -590,6 +776,44 @@
             if (statusEl.style.color !== color) statusEl.style.color = color;
         }
 
+        function renderExpiryBadge() {
+            // ডানপাশে আগের মতোই Sheet: 138 | $0.2757 দেখাবে
+            sheetDateEl.textContent = `Sheet: ${sheetTodayStats.tasks} | $${sheetTodayStats.earned.toFixed(4)}`;
+            sheetDateEl.style.color = '#cbd5e1';
+            sheetDateEl.style.fontSize = '10.5px';
+            sheetDateEl.style.fontWeight = '600';
+
+            // নিচের রঙিন বক্সে স্মার্ট মেয়াদের স্ট্যাটাস দেখাবে
+            let txt = expiryInfo.statusText || 'সক্রিয়';
+            if (typeof expiryInfo.daysLeft === 'number' && expiryInfo.daysLeft > 3 && expiryInfo.dateStr) {
+                txt += ` • ${expiryInfo.dateStr}`;
+            }
+            sheetTodayEl.textContent = txt;
+            sheetTodayEl.title = expiryInfo.dateStr ? `শেষ তারিখ: ${expiryInfo.dateStr}` : '';
+
+            if (expiryInfo.isExpired || (typeof expiryInfo.daysLeft === 'number' && expiryInfo.daysLeft < 0)) {
+                sheetTodayEl.style.color = '#f87171';
+                sheetTodayEl.style.borderColor = 'rgba(248, 113, 113, 0.45)';
+                sheetTodayEl.style.backgroundColor = 'rgba(127, 29, 29, 0.35)';
+            } else if (expiryInfo.daysLeft === 0) {
+                sheetTodayEl.style.color = '#fdba74';
+                sheetTodayEl.style.borderColor = 'rgba(251, 146, 60, 0.5)';
+                sheetTodayEl.style.backgroundColor = 'rgba(124, 45, 18, 0.38)';
+            } else if (typeof expiryInfo.daysLeft === 'number' && expiryInfo.daysLeft <= 3) {
+                sheetTodayEl.style.color = '#fde047';
+                sheetTodayEl.style.borderColor = 'rgba(250, 204, 21, 0.45)';
+                sheetTodayEl.style.backgroundColor = 'rgba(113, 63, 18, 0.35)';
+            } else if (typeof expiryInfo.daysLeft === 'number' && expiryInfo.daysLeft > 3) {
+                sheetTodayEl.style.color = '#4ade80';
+                sheetTodayEl.style.borderColor = 'rgba(74, 222, 128, 0.35)';
+                sheetTodayEl.style.backgroundColor = 'rgba(20, 83, 45, 0.3)';
+            } else {
+                sheetTodayEl.style.color = '#38bdf8';
+                sheetTodayEl.style.borderColor = 'rgba(56, 189, 248, 0.35)';
+                sheetTodayEl.style.backgroundColor = 'rgba(12, 74, 110, 0.3)';
+            }
+        }
+
         function updateUI() {
             const prof = getProfile();
             const wm = getWorkModeObj();
@@ -599,6 +823,10 @@
                 loginView.style.display = 'block';
                 botView.style.display = 'none';
                 logoutBtn.style.display = authCreds ? 'inline-block' : 'none';
+                if (authCreds) {
+                    if (!loginIdInput.value) loginIdInput.value = authCreds.userId || '';
+                    if (!loginPassInput.value) loginPassInput.value = authCreds.password || '';
+                }
                 if (!isWebAppConfigured()) {
                     loginMsg.textContent = '⚠️ Script-এ Google Apps Script URL বসান!';
                     loginMsg.style.color = '#f87171';
@@ -614,7 +842,7 @@
                 botView.style.display = 'block';
                 logoutBtn.style.display = 'inline-block';
                 userLabelEl.textContent = `👤 ${authCreds?.userId || '-'}`;
-                sheetTodayEl.textContent = `Sheet: ${sheetTodayStats.tasks} | $${sheetTodayStats.earned.toFixed(4)}`;
+                renderExpiryBadge();
             }
 
             toggleBtn.textContent = isRunning ? '⏸ ON' : '▶ OFF';
@@ -637,6 +865,7 @@
                 snapBtn.style.color = snapOn ? '#6ee7b7' : '#fbbf24';
             }
 
+            updateLimitBadge();
             applyVisibility();
         }
 
@@ -673,6 +902,9 @@
             isAuthActive = false;
             authCreds = null;
             authErrorMsg = '';
+            expiryInfo = { statusText: '', daysLeft: null, dateStr: '', isExpired: false };
+            loginIdInput.value = '';
+            loginPassInput.value = '';
             GM_setValue('pr_auto_running', false);
             GM_setValue('pr_sheet_creds', null);
             GM_setValue('pr_task_info', null);
@@ -946,9 +1178,9 @@
             e.stopPropagation();
             stats = { done: 0, earned: 0 };
             sessionStreak = 0;
-            clearIgLimit();
+            clearAllPlatLimits();
             GM_setValue('pr_stats', stats);
-            setStatus('Local counter cleared!', '#4ade80');
+            setStatus('Counter & limits cleared!', '#4ade80');
             updateUI();
         });
 
@@ -988,7 +1220,6 @@
             noTaskSince = 0;
             lastClickedCardSig = '';
             pendingScreenshotBlob = null;
-            clearIgLimit();
             GM_setValue('pr_task_info', null);
             setStatus(isRunning ? 'Starting...' : 'Paused by user', isRunning ? '#38bdf8' : '#f87171');
             updateUI();
@@ -1000,7 +1231,6 @@
             GM_setValue('pr_work_mode', workMode);
             noTaskSince = 0;
             lastClickedCardSig = '';
-            clearIgLimit();
             updateUI();
         });
 
@@ -1186,7 +1416,8 @@
             if (!t) return null;
             if (/Instagram/i.test(t) && /(ফলো|লাইক|কমেন্ট)/i.test(t)) return 'instagram';
             if (/GitHub/i.test(t) && /(স্টার|ফলো|ফর্ক)/i.test(t)) return 'github';
-            if (!/Instagram|GitHub/i.test(t)) return 'other';
+            if (/TikTok/i.test(t) && /(ফলো|লাইক)/i.test(t)) return 'tiktok';
+            if (!/Instagram|GitHub|TikTok/i.test(t)) return 'other';
             return null;
         }
 
@@ -1211,6 +1442,8 @@
             if (/GitHub-?এ ফর্ক|GitHub ফর্ক/i.test(txt)) return { platform: 'github', taskType: 'gh_fork' };
             if (/GitHub-?এ স্টার|GitHub স্টার/i.test(txt)) return { platform: 'github', taskType: 'gh_star' };
             if (/GitHub ফলো/i.test(txt)) return { platform: 'github', taskType: 'gh_follow' };
+            if (/TikTok ফলো/i.test(txt)) return { platform: 'tiktok', taskType: 'tt_follow' };
+            if (/TikTok লাইক/i.test(txt)) return { platform: 'tiktok', taskType: 'tt_like' };
             return null;
         }
 
@@ -1237,7 +1470,6 @@
 
                 const info = getCardTaskType(txt);
                 if (!info || !isTaskAllowed(info.platform, info.taskType)) continue;
-                if (info.platform === 'instagram' && isIgLimited()) continue;
 
                 const isClickable =
                     el.matches('button, a, [role="button"], [tabindex]') ||
@@ -1263,19 +1495,57 @@
         }
 
         function findNetBtn(net) {
+            if (net === 'all') {
+                return (
+                    getVisible('button.sl[data-net="all"]') ||
+                    getVisible('button[data-net="all"]') ||
+                    getVisible('button.sl[data-net=""]') ||
+                    Array.from(document.querySelectorAll('button.sl, nav button, aside button')).find(
+                        (b) => isVisible(b) && /সব নেটওয়ার্ক|সব নেটওয়ার্ক|all networks/i.test(b.textContent || '')
+                    ) ||
+                    null
+                );
+            }
             return (
                 getVisible(`button.sl[data-net="${net}"]`) ||
                 getVisible(`button[data-net="${net}"]`) ||
                 document.querySelector(`button.sl[data-net="${net}"]`) ||
-                document.querySelector(`button[data-net="${net}"]`)
+                document.querySelector(`button[data-net="${net}"]`) ||
+                (net === 'tiktok'
+                    ? Array.from(document.querySelectorAll('button.sl, nav button, aside button')).find(
+                          (b) => isVisible(b) && /tiktok/i.test(b.textContent || '')
+                      )
+                    : null)
             );
+        }
+
+        function isOnAllTab() {
+            const allBtn = findNetBtn('all');
+            return !!(allBtn && allBtn.getAttribute('aria-pressed') === 'true');
+        }
+
+        function isOnInstagramTab() {
+            const igBtn = findNetBtn('instagram');
+            if (igBtn && igBtn.getAttribute('aria-pressed') === 'true') return true;
+            if (isOnAllTab()) return false;
+            const ghBtn = findNetBtn('github');
+            const ttBtn = findNetBtn('tiktok');
+            if ((ghBtn && ghBtn.getAttribute('aria-pressed') === 'true') || (ttBtn && ttBtn.getAttribute('aria-pressed') === 'true')) {
+                return false;
+            }
+            const txt = document.body?.innerText || '';
+            return txt.includes('এই মুহূর্তে কোনো Instagram টাস্ক নেই');
         }
 
         function isOnGithubTab() {
             const ghBtn = findNetBtn('github');
-            const igBtn = findNetBtn('instagram');
             if (ghBtn && ghBtn.getAttribute('aria-pressed') === 'true') return true;
-            if (igBtn && igBtn.getAttribute('aria-pressed') === 'true') return false;
+            if (isOnAllTab()) return false;
+            const igBtn = findNetBtn('instagram');
+            const ttBtn = findNetBtn('tiktok');
+            if ((igBtn && igBtn.getAttribute('aria-pressed') === 'true') || (ttBtn && ttBtn.getAttribute('aria-pressed') === 'true')) {
+                return false;
+            }
             const txt = document.body?.innerText || '';
             return (
                 txt.includes('এই মুহূর্তে কোনো GitHub টাস্ক নেই') ||
@@ -1285,27 +1555,71 @@
             );
         }
 
-        function isOnInstagramTab() {
+        function isOnTiktokTab() {
+            const ttBtn = findNetBtn('tiktok');
+            if (ttBtn && ttBtn.getAttribute('aria-pressed') === 'true') return true;
+            if (isOnAllTab()) return false;
+            const ghBtn = findNetBtn('github');
             const igBtn = findNetBtn('instagram');
-            return !!(igBtn && igBtn.getAttribute('aria-pressed') === 'true');
+            if ((ghBtn && ghBtn.getAttribute('aria-pressed') === 'true') || (igBtn && igBtn.getAttribute('aria-pressed') === 'true')) {
+                return false;
+            }
+            const txt = document.body?.innerText || '';
+            return (
+                txt.includes('এই মুহূর্তে কোনো TikTok টাস্ক নেই') ||
+                txt.includes('TikTok ফলো') ||
+                txt.includes('TikTok লাইক')
+            );
         }
 
-        function detectInstagramTimeLimit() {
-            if (workMode === 'gh' || isOnGithubTab()) return null;
-            const txt = document.body?.innerText || '';
-            if (
-                txt.includes('আপনার অ্যাকাউন্ট নিরাপদ রাখতে একটি বিরতি') ||
-                txt.includes('ঘণ্টার সীমা পূর্ণ হয়েছে') ||
-                txt.includes('ঘন্টার সীমা পূর্ণ হয়েছে') ||
-                txt.includes('ঘণ্টার সীমা পূর্ণ')
-            ) {
-                const timeMatch = txt.match(/(\d+\s*(?:মিনিট|ঘণ্টা|ঘন্টা|সেকেন্ড))/);
-                return {
-                    label: timeMatch ? timeMatch[1] : 'Hourly Limit',
-                    durationMs: parseLimitDurationMs(txt)
-                };
-            }
+        function getActiveTabPlatform() {
+            if (isOnInstagramTab()) return 'instagram';
+            if (isOnGithubTab()) return 'github';
+            if (isOnTiktokTab()) return 'tiktok';
             return null;
+        }
+
+        function detectPlatformTimeLimit(forcedPlat = null) {
+            const activePlat = forcedPlat || getActiveTabPlatform() || getCurrentPanelPlatform();
+            if (!activePlat || !PLATFORMS.includes(activePlat)) return null;
+
+            const txt = document.body?.innerText || '';
+            const limitPhrases = [
+                'আপনার অ্যাকাউন্ট নিরাপদ রাখতে একটি বিরতি',
+                'ঘণ্টার সীমা পূর্ণ হয়েছে',
+                'ঘন্টার সীমা পূর্ণ হয়েছে',
+                'ঘণ্টার সীমা পূর্ণ',
+                'ঘন্টার সীমা পূর্ণ',
+                'দৈনিক সীমা পূর্ণ',
+                'আজকের সীমা পূর্ণ',
+                'সীমা পূর্ণ হয়েছে',
+                'সীমা পূর্ণ হয়েছে',
+                'সীমা পূর্ণ',
+                'অস্থায়ীভাবে সীমিত',
+                'hourly limit reached',
+                'daily limit reached',
+                'limit reached'
+            ];
+
+            const matchedPhrase = limitPhrases.find((p) => txt.toLowerCase().includes(p.toLowerCase()));
+            if (!matchedPhrase) return null;
+
+            let targetPlat = activePlat;
+            const idx = txt.toLowerCase().indexOf(matchedPhrase.toLowerCase());
+            const snippet = txt.slice(Math.max(0, idx - 120), Math.min(txt.length, idx + 220));
+            if (/tiktok/i.test(snippet) && !/instagram|github/i.test(snippet)) targetPlat = 'tiktok';
+            else if (/github/i.test(snippet) && !/instagram|tiktok/i.test(snippet)) targetPlat = 'github';
+            else if (/instagram/i.test(snippet) && !/github|tiktok/i.test(snippet)) targetPlat = 'instagram';
+
+            const normSnippet = normalizeDigits(snippet);
+            const timeMatch = normSnippet.match(/(\d+\s*(?:ঘণ্টা|ঘন্টা|মিনিট|সেকেন্ড|hours?|hrs?|minutes?|mins?|seconds?|secs?))/i);
+            const durationMs = parseLimitDurationMs(snippet);
+
+            return {
+                platform: targetPlat,
+                label: timeMatch ? timeMatch[1] : formatRemainingShort(durationMs),
+                durationMs
+            };
         }
 
         async function clickNetTab(net) {
@@ -1313,98 +1627,73 @@
             if (!btn) return false;
             btn.scrollIntoView({ block: 'nearest' });
             btn.click();
+            if (PLATFORMS.includes(net)) lastVisitedPlat = net;
             return true;
         }
 
-        async function checkInstagramLimitStatus() {
-            lastIgCheckAt = Date.now();
-            setStatus('🔍 Checking if IG limit ended...', '#38bdf8');
-            await clickNetTab('instagram');
-            await sleep(2000);
-            if (!isRunning || !isAuthActive) return false;
-
-            const stillLimited = detectInstagramTimeLimit();
-            if (stillLimited) {
-                setIgLimit(stillLimited.durationMs);
-                setStatus(`⏳ IG still limited (${stillLimited.label})`, '#fbbf24');
-                if (isDualMode()) {
-                    await clickNetTab('github');
-                    await sleep(1800);
-                }
-                return false;
-            }
-
-            clearIgLimit();
-            noTaskSince = 0;
-            setStatus('✅ IG Limit Ended! Auto-Starting...', '#4ade80');
-            return true;
-        }
-
-        async function cycleNetworkToRefresh() {
+        async function smartSwitchOrRefresh() {
             lastNetRefreshAt = Date.now();
+            const ready = getReadyPlatforms();
 
-            if (isIgLimited()) {
-                const dueForIgCheck =
-                    Date.now() >= igLimitUntil || Date.now() - lastIgCheckAt >= (isDualMode() ? 40000 : 60000);
-
-                if (dueForIgCheck) {
-                    const unlocked = await checkInstagramLimitStatus();
-                    if (unlocked || !isRunning || !isAuthActive) return;
-                    noTaskSince = 0;
-                    return;
-                }
-
-                if (isDualMode()) {
-                    setStatus(`🔄 Refreshing GH (IG ${formatRemainingShort(igLimitUntil - Date.now())})...`, '#60a5fa');
-                    if (isOnGithubTab()) {
-                        await clickNetTab('instagram');
-                        await sleep(1100);
-                        if (!isRunning || !isAuthActive) return;
-                    }
-                    await clickNetTab('github');
-                    await sleep(1800);
-                    noTaskSince = 0;
-                    return;
-                }
-
+            if (ready.length === 0) {
                 noTaskSince = 0;
                 return;
             }
 
-            if (workMode === 'gh') {
-                if (isOnGithubTab()) {
-                    setStatus('🔄 Refreshing: GH → IG...', '#60a5fa');
-                    await clickNetTab('instagram');
-                    await sleep(1600);
+            const cur = getActiveTabPlatform() || lastVisitedPlat;
+
+            if (ready.length === 1) {
+                const onlyPlat = ready[0];
+                const meta = PLAT_META[onlyPlat];
+                if (cur === onlyPlat && findNetBtn('all')) {
+                    setStatus(`🔄 Refreshing ${meta.short} (via All)...`, meta.color);
+                    await clickNetTab('all');
+                    await sleep(1100);
                     if (!isRunning || !isAuthActive) return;
                 }
-                setStatus('🔄 Returning: IG → GH...', '#60a5fa');
-                await clickNetTab('github');
-                await sleep(2200);
+                setStatus(`↪ Opening ${meta.short}...`, meta.color);
+                await clickNetTab(onlyPlat);
+                await sleep(1900);
+                const lim = detectPlatformTimeLimit(onlyPlat);
+                if (lim) {
+                    setPlatLimit(lim.platform, lim.durationMs);
+                    setStatus(`⏳ ${PLAT_META[lim.platform].short} Limit (${lim.label})`, '#fbbf24');
+                }
                 noTaskSince = 0;
                 return;
             }
 
-            if (!isOnGithubTab()) {
-                setStatus('🔄 Switching: IG → GH...', '#38bdf8');
-                await clickNetTab('github');
+            const curIdx = ready.indexOf(cur);
+            const ordered = curIdx >= 0
+                ? [...ready.slice(curIdx + 1), ...ready.slice(0, curIdx)]
+                : [...ready];
+
+            for (const targetPlat of ordered) {
+                if (!isRunning || !isAuthActive) return;
+                if (isPlatLimited(targetPlat)) continue;
+                if (!findNetBtn(targetPlat)) continue;
+
+                const meta = PLAT_META[targetPlat];
+                setStatus(`🔄 Checking ${meta.short}...`, meta.color);
+                await clickNetTab(targetPlat);
                 await sleep(1700);
                 if (!isRunning || !isAuthActive) return;
 
-                if (isDualMode() && (hasAnyTaskOnPanel() || findAvailableTaskCard())) {
-                    setStatus('✅ GitHub task found!', '#4ade80');
+                const lim = detectPlatformTimeLimit(targetPlat);
+                if (lim) {
+                    setPlatLimit(lim.platform, lim.durationMs);
+                    resetTaskState();
+                    setStatus(`⏳ ${PLAT_META[lim.platform].short} Limit (${lim.label}) → Next`, '#fbbf24');
+                    await sleep(500);
+                    continue;
+                }
+
+                if (hasAnyTaskOnPanel() || findAvailableTaskCard()) {
+                    clearPlatLimit(targetPlat);
+                    setStatus(`✅ ${meta.name} task found!`, '#4ade80');
                     noTaskSince = 0;
                     return;
                 }
-            }
-
-            setStatus('🔄 Returning: GH → IG...', '#38bdf8');
-            await clickNetTab('instagram');
-            await sleep(1600);
-
-            if (isRunning && isAuthActive && isOnGithubTab()) {
-                await clickNetTab('instagram');
-                await sleep(1500);
             }
 
             noTaskSince = 0;
@@ -1500,47 +1789,50 @@
                         }
                     }
 
+                    if (Date.now() - lastLimitUiTick > 1000) {
+                        lastLimitUiTick = Date.now();
+                        updateLimitBadge();
+                    }
+
                     if (!isAuthActive || !isRunning) {
                         await sleep(350);
                         continue;
                     }
 
-                    // Smart IG Time Limit Handler
-                    const igLimit = detectInstagramTimeLimit();
-                    if (igLimit) {
-                        setIgLimit(igLimit.durationMs);
+                    // A. Smart Time Limit Detection
+                    const detectedLimit = detectPlatformTimeLimit();
+                    if (detectedLimit) {
+                        setPlatLimit(detectedLimit.platform, detectedLimit.durationMs);
                         resetTaskState();
                         noTaskSince = 0;
 
-                        if (isDualMode()) {
-                            setStatus(`⏳ IG Limit (${igLimit.label}) → Switching to GH`, '#fbbf24');
-                            await clickNetTab('github');
-                            await sleep(1800);
-                            continue;
-                        } else {
-                            const nextCheckIn = Math.max(0, Math.min(igLimitUntil - Date.now(), 60000 - (Date.now() - lastIgCheckAt)));
-                            setStatus(`⏳ IG Limit (${igLimit.label}) | Check: ${formatRemainingShort(nextCheckIn)}`, '#fbbf24');
-                            if (Date.now() >= igLimitUntil || Date.now() - lastIgCheckAt >= 60000) {
-                                await checkInstagramLimitStatus();
-                            } else {
-                                await sleep(1000);
-                            }
+                        const limMeta = PLAT_META[detectedLimit.platform];
+                        const readyAfter = getReadyPlatforms();
+
+                        if (readyAfter.length > 0) {
+                            const nextPlat = readyAfter[0];
+                            setStatus(`⏳ ${limMeta.short} Limit (${detectedLimit.label}) → ${PLAT_META[nextPlat].short}`, '#fbbf24');
+                            await clickNetTab(nextPlat);
+                            await sleep(1700);
                             continue;
                         }
                     }
 
-                    if (
-                        isIgLimited() &&
-                        isDualMode() &&
-                        stage === 'idle' &&
-                        !hasAnyTaskOnPanel() &&
-                        (Date.now() >= igLimitUntil || Date.now() - lastIgCheckAt >= 180000)
-                    ) {
-                        const unlocked = await checkInstagramLimitStatus();
-                        if (unlocked) continue;
+                    // B. All allowed platforms limited
+                    const readyPlats = getReadyPlatforms();
+                    if (readyPlats.length === 0) {
+                        const soonest = getSoonestLimitedPlatform();
+                        if (soonest) {
+                            const rem = formatRemainingShort(soonest.until - Date.now());
+                            setStatus(`⏳ All Limited | Next: ${PLAT_META[soonest.plat].short} (${rem})`, '#fbbf24');
+                        } else {
+                            setStatus('⏳ Waiting for limit reset...', '#fbbf24');
+                        }
+                        await sleep(1000);
+                        continue;
                     }
 
-                    // 0. If broken-link confirmation modal is open -> confirm
+                    // 0. Broken-link confirmation modal
                     const reportedModalBtn = getVisible('button[data-go="reported"]');
                     if (reportedModalBtn) {
                         noTaskSince = 0;
@@ -1552,23 +1844,27 @@
                         continue;
                     }
 
-                    // 0.5 STRICT GUARD: Never run tasks other than Instagram & GitHub
+                    // 0.5 STRICT GUARD
                     const panelPlatform = getCurrentPanelPlatform();
-                    if (panelPlatform === 'other') {
+                    if (panelPlatform === 'other' || (panelPlatform && isPlatLimited(panelPlatform))) {
                         noTaskSince = 0;
                         resetTaskState();
-                        if (getVisible('button[data-go="cancel-yes"]') || findCancelButton()) {
-                            setStatus('🚫 Non-IG/GH task! Cancelling...', '#f87171');
+                        if (panelPlatform === 'other' && (getVisible('button[data-go="cancel-yes"]') || findCancelButton())) {
+                            setStatus('🚫 Non-IG/GH/TT task! Cancelling...', '#f87171');
                             await cancelTaskWithConfirm(prof);
                         } else {
-                            setStatus('🚫 Ignoring non-IG/GH task...', '#fbbf24');
-                            await clickNetTab(workMode === 'gh' || isIgLimited() ? 'github' : 'instagram');
-                            await sleep(1200);
+                            const nextPlat = readyPlats[0];
+                            const msg = panelPlatform === 'other'
+                                ? `🚫 Ignoring other → ${PLAT_META[nextPlat].short}`
+                                : `⏳ ${PLAT_META[panelPlatform].short} limited → ${PLAT_META[nextPlat].short}`;
+                            setStatus(msg, '#fbbf24');
+                            await clickNetTab(nextPlat);
+                            await sleep(1400);
                         }
                         continue;
                     }
 
-                    // 1. Next Task (data-go="next")
+                    // 1. Next Task
                     const nextBtn = getVisible('button[data-go="next"]');
                     if (nextBtn && !nextBtn.disabled) {
                         noTaskSince = 0;
@@ -1594,7 +1890,7 @@
                         continue;
                     }
 
-                    // 1.5 Resume running task if blocked
+                    // 1.5 Resume stuck task
                     const resumeBtn = getVisible('button[data-go="resume"]');
                     if (resumeBtn && !resumeBtn.disabled) {
                         noTaskSince = 0;
@@ -1616,7 +1912,7 @@
                         continue;
                     }
 
-                    // 3. Start Task (data-go="start")
+                    // 3. Start Task
                     const startBtn = getVisible('button[data-go="start"]');
                     if (startBtn) {
                         noTaskSince = 0;
@@ -1644,7 +1940,7 @@
                         continue;
                     }
 
-                    // 4. API-Verified Tasks (Instagram Follow/Like & GitHub Star/Follow/Fork)
+                    // 4. API-Verified Tasks (IG / GH / TT)
                     const openLink = getVisible('a[data-go="do-open"]');
                     const checkBtn = getVisible('button[data-go="apicheck"]');
 
@@ -1653,21 +1949,23 @@
                         const href = openLink.href;
                         const isGithub = href.includes('github.com');
                         const isInstagram = href.includes('instagram.com');
+                        const isTiktok = href.includes('tiktok.com');
 
-                        if (!isGithub && !isInstagram) {
-                            setStatus('🚫 Non-IG/GH link! Cancelling...', '#f87171');
+                        if (!isGithub && !isInstagram && !isTiktok) {
+                            setStatus('🚫 Non-IG/GH/TT link! Cancelling...', '#f87171');
                             resetTaskState();
                             await cancelTaskWithConfirm(prof, href);
                             continue;
                         }
 
-                        if (isInstagram) clearIgLimit();
-
-                        const platform = isGithub ? 'github' : 'instagram';
+                        const platform = isGithub ? 'github' : (isTiktok ? 'tiktok' : 'instagram');
+                        const platMeta = PLAT_META[platform];
                         let taskType = '';
                         let targetKey = '';
                         let targetPath = '';
                         let repoName = '';
+                        let isShort = false;
+                        let targetUser = '';
 
                         if (isGithub) {
                             const hintTxt = `${getCurrentPanelHeadingText()} ${checkBtn.textContent}`;
@@ -1675,6 +1973,14 @@
                             taskType = gh.type;
                             targetPath = gh.path;
                             repoName = gh.repoName;
+                        } else if (isTiktok) {
+                            const hintTxt = `${getCurrentPanelHeadingText()} ${checkBtn.textContent}`;
+                            const tt = parseTtTarget(href, hintTxt);
+                            const isLikeBtn = checkBtn.textContent.includes('লাইক');
+                            taskType = (isLikeBtn || tt.type === 'tt_like') ? 'tt_like' : 'tt_follow';
+                            targetKey = tt.key;
+                            isShort = tt.isShort;
+                            targetUser = tt.user;
                         } else {
                             const ig = parseIgTarget(href);
                             const isLikeBtn = checkBtn.textContent.includes('লাইক');
@@ -1690,7 +1996,7 @@
                         }
 
                         if (stage === 'idle' || activeUrl !== href) {
-                            if ((isGithub && !targetPath) || (isInstagram && !targetKey)) {
+                            if ((isGithub && !targetPath) || (isInstagram && !targetKey) || (isTiktok && !targetKey && !isShort)) {
                                 await sleep(300);
                                 continue;
                             }
@@ -1705,14 +2011,17 @@
                                 targetKey,
                                 targetPath,
                                 repoName,
+                                isShort,
+                                targetUser,
                                 forkSubmitted: false,
                                 status: 'pending',
+                                heartbeat: 0,
                                 speedMode,
                                 timestamp: Date.now()
                             });
 
-                            const displayTarget = isGithub ? targetPath.replace(/^\//, '') : targetKey;
-                            setStatus(`Opening (${taskType}): ${displayTarget}`, isGithub ? '#60a5fa' : '#38bdf8');
+                            const displayTarget = isGithub ? targetPath.replace(/^\//, '') : (targetKey || 'post');
+                            setStatus(`Opening (${taskType}): ${displayTarget}`, platMeta.color);
                             openLink.click();
                             await sleep(200);
                             continue;
@@ -1721,14 +2030,31 @@
                         if (stage === 'waiting_ext') {
                             const info = GM_getValue('pr_task_info', null);
                             const elapsed = Date.now() - stageStart;
-                            const baseTimeout = taskType === 'gh_fork' ? Math.max(prof.extTimeout, 24000) : prof.extTimeout;
-                            // Mobile protection: while external tab is open (document.hidden === true), give extra grace time
-                            const waitTimeout = document.hidden ? baseTimeout + 12000 : baseTimeout;
+
+                            let baseTimeout = prof.extTimeout;
+                            if (taskType === 'gh_fork') baseTimeout = Math.max(prof.extTimeout, 26000);
+                            if (isTiktok) baseTimeout = Math.max(prof.extTimeout, 44000);
+
+                            const waitTimeout = document.hidden ? baseTimeout + 14000 : baseTimeout;
+                            const hasLiveHeartbeat = !!(info && info.heartbeat && (Date.now() - info.heartbeat < 7500));
+                            const hardCap = isTiktok ? 65000 : waitTimeout + 8000;
 
                             if (info && info.status === 'rate_limited') {
+                                resetTaskState();
+                                if (isDualMode()) {
+                                    setPlatLimit(platform, 30 * 60000);
+                                    setStatus(`⛔ ${platMeta.short} Rate Limit! Switching...`, '#fbbf24');
+                                    await cancelTaskWithConfirm(prof, href);
+                                    const nextPlats = getReadyPlatforms();
+                                    if (nextPlats.length > 0) {
+                                        await clickNetTab(nextPlats[0]);
+                                        await sleep(1500);
+                                    }
+                                    continue;
+                                }
                                 isRunning = false;
                                 GM_setValue('pr_auto_running', false);
-                                setStatus(`⛔ ${platform.toUpperCase()} Rate Limit! Paused`, '#f87171');
+                                setStatus(`⛔ ${platMeta.name} Rate Limit! Paused`, '#f87171');
                                 updateUI();
                                 continue;
                             }
@@ -1736,7 +2062,7 @@
                             if (info && info.status === 'auth_error') {
                                 isRunning = false;
                                 GM_setValue('pr_auto_running', false);
-                                setStatus(`⛔ Login to ${isGithub ? 'GitHub' : 'Instagram'}!`, '#f87171');
+                                setStatus(`⛔ Login to ${platMeta.name}!`, '#f87171');
                                 updateUI();
                                 continue;
                             }
@@ -1747,7 +2073,8 @@
                                 continue;
                             }
 
-                            if ((info && info.status === 'done') || elapsed > waitTimeout) {
+                            const timedOut = elapsed > hardCap || (!hasLiveHeartbeat && elapsed > waitTimeout);
+                            if ((info && info.status === 'done') || timedOut) {
                                 const checkTxt = checkBtn.textContent.trim();
                                 if (checkBtn.disabled || checkTxt.includes('সেকেন্ড')) {
                                     setStatus(`Verify wait: ${checkTxt}`, '#fbbf24');
@@ -1776,7 +2103,10 @@
                                 continue;
                             }
 
-                            setStatus(`${isGithub ? 'GH' : 'IG'} active (${(elapsed / 1000).toFixed(1)}s)...`, '#94a3b8');
+                            const waitMsg = hasLiveHeartbeat && isTiktok
+                                ? `TT loading (${(elapsed / 1000).toFixed(1)}s)...`
+                                : `${platMeta.short} active (${(elapsed / 1000).toFixed(1)}s)...`;
+                            setStatus(waitMsg, hasLiveHeartbeat && isTiktok ? platMeta.color : '#94a3b8');
                             await sleep(prof.loopPoll);
                             continue;
                         }
@@ -1794,12 +2124,12 @@
                             }
 
                             if (Date.now() - stageStart > 1800) {
-                                const maxRetries = isGithub ? 3 : 2;
+                                const maxRetries = (isGithub || isTiktok) ? 3 : 2;
                                 if (verifyAttempts < maxRetries) {
                                     verifyAttempts += 1;
                                     stageStart = Date.now();
                                     setStatus(`Retry verify (${verifyAttempts}/${maxRetries})...`, '#fbbf24');
-                                    await sleep(450);
+                                    await sleep(isTiktok ? 750 : 450);
                                     checkBtn.click();
                                     await waitUntil(
                                         () =>
@@ -1828,7 +2158,6 @@
 
                     if (reportBtn && (commentLink || stage === 'waiting_screenshot' || stage === 'submitting_comment')) {
                         noTaskSince = 0;
-                        clearIgLimit();
 
                         if (!isTaskAllowed('instagram', 'comment')) {
                             setStatus('Comment skipped (Mode)', '#fbbf24');
@@ -1921,6 +2250,15 @@
                             const info = GM_getValue('pr_task_info', null);
 
                             if (info && info.status === 'rate_limited') {
+                                resetTaskState();
+                                if (isDualMode()) {
+                                    setPlatLimit('instagram', 30 * 60000);
+                                    setStatus('⛔ IG Rate Limit! Switching...', '#fbbf24');
+                                    await cancelTaskWithConfirm(prof, href);
+                                    const nextPlats = getReadyPlatforms();
+                                    if (nextPlats.length > 0) await clickNetTab(nextPlats[0]);
+                                    continue;
+                                }
                                 isRunning = false;
                                 GM_setValue('pr_auto_running', false);
                                 setStatus('⛔ IG Rate Limit! Paused', '#f87171');
@@ -1998,25 +2336,39 @@
                         }
                     }
 
-                    // 6. If sitting on "সব নেটওয়ার্ক" (All Networks) tab, switch to Instagram or GitHub
-                    if (!isOnInstagramTab() && !isOnGithubTab() && !hasAnyTaskOnPanel()) {
-                        const targetNet = workMode === 'gh' || isIgLimited() ? 'github' : 'instagram';
-                        setStatus(`↪ Switching to ${targetNet === 'github' ? 'GitHub' : 'Instagram'}...`, '#38bdf8');
+                    // 6. All Networks or Limited tab
+                    const activePlat = getActiveTabPlatform();
+                    if ((!activePlat || isPlatLimited(activePlat)) && !hasAnyTaskOnPanel()) {
+                        const cardHere = findAvailableTaskCard();
+                        if (cardHere) {
+                            setStatus(`🎯 Opening ${cardHere.info.taskType} card...`, PLAT_META[cardHere.info.platform].color);
+                            lastClickedCardSig = cardHere.sig;
+                            lastClickedCardAt = Date.now();
+                            cardHere.el.scrollIntoView({ block: 'nearest' });
+                            await sleep(rand(prof.clickPre[0], prof.clickPre[1]));
+                            cardHere.el.click();
+                            await waitUntil(() => hasAnyTaskOnPanel(), 2200, prof.loopPoll);
+                            noTaskSince = 0;
+                            continue;
+                        }
+
+                        const targetNet = readyPlats[0];
+                        setStatus(`↪ Switching to ${PLAT_META[targetNet].name}...`, PLAT_META[targetNet].color);
                         await clickNetTab(targetNet);
-                        await sleep(1400);
+                        await sleep(1600);
                         noTaskSince = 0;
                         continue;
                     }
 
-                    // 7. Detail panel truly empty -> Try clicking an IG/GH card in the list
+                    // 7. Try clicking ready card
                     if (!hasAnyTaskOnPanel()) {
                         if (!noTaskSince) noTaskSince = Date.now();
                         const emptyElapsed = Date.now() - noTaskSince;
 
-                        if (emptyElapsed > 900) {
+                        if (emptyElapsed > 850) {
                             const card = findAvailableTaskCard();
                             if (card) {
-                                setStatus(`🎯 Opening ${card.info.taskType} card...`, '#38bdf8');
+                                setStatus(`🎯 Opening ${card.info.taskType} card...`, PLAT_META[card.info.platform].color);
                                 lastClickedCardSig = card.sig;
                                 lastClickedCardAt = Date.now();
                                 card.el.scrollIntoView({ block: 'nearest' });
@@ -2028,22 +2380,16 @@
                             }
                         }
 
-                        // 8. Refresh logic
+                        // 8. Smart round-robin refresh
                         const sinceLastRefresh = Date.now() - lastNetRefreshAt;
-                        const refreshCooldown = isIgLimited() ? 15000 : 4000;
+                        const refreshCooldown = readyPlats.length === 1 ? 8000 : 3500;
 
-                        if (emptyElapsed > 2200 && sinceLastRefresh > refreshCooldown) {
-                            await cycleNetworkToRefresh();
+                        if (emptyElapsed > 2000 && sinceLastRefresh > refreshCooldown) {
+                            await smartSwitchOrRefresh();
                             continue;
                         }
 
-                        if (isIgLimited()) {
-                            const rem = formatRemainingShort(igLimitUntil - Date.now());
-                            const nextCheck = Math.max(0, 40 - Math.floor((Date.now() - lastIgCheckAt) / 1000));
-                            setStatus(`⏳ IG (${rem}) | GH Watch (${nextCheck}s)`, '#fbbf24');
-                        } else {
-                            setStatus('Waiting for task...', '#94a3b8');
-                        }
+                        setStatus(`Searching ${activePlat ? PLAT_META[activePlat].short : 'tasks'}...`, '#94a3b8');
                     } else {
                         noTaskSince = 0;
                     }
@@ -2097,7 +2443,6 @@
             return phrases.some((p) => bodyTxt.includes(p.toLowerCase()));
         }
 
-        // Works on both Desktop (<header>) and Mobile (<main>/<section>) IG layouts
         function findFollowActionButton(regex) {
             const headerBtns = Array.from(document.querySelectorAll('header button, header [role="button"]'));
             const matchHeader = headerBtns.find(
@@ -2243,7 +2588,6 @@
                         document.querySelector('form textarea[placeholder*="comment" i]') ||
                         document.querySelector('form textarea');
 
-                    // Mobile IG: tap comment icon if textarea is collapsed
                     if ((!textarea || !isVisible(textarea)) && !openedCommentDrawer && Date.now() - startTime > 1200) {
                         const cmtSvg = Array.from(document.querySelectorAll('svg[aria-label]')).find((s) =>
                             /^(Comment|মন্তব্য)$/i.test(s.getAttribute('aria-label') || '')
@@ -2482,7 +2826,6 @@
                     return;
                 }
 
-                // Mobile + Desktop reliable login check
                 const userMeta = document.querySelector('meta[name="user-login"]');
                 const loggedUser = userMeta ? (userMeta.getAttribute('content') || '').trim() : null;
                 const signInLink = getVisible('a[href^="/login"]');
@@ -2551,7 +2894,6 @@
                             forkBtn.click();
                             forkBtnClickedAt = Date.now();
                         } else if (!forkBtn && !forkBtnClickedAt && elapsed > 2200) {
-                            // On narrow mobile screens, Fork button may be inside an overflow menu; navigate directly if repo loaded
                             const hiddenForkLink = document.querySelector('a[href$="/fork"]');
                             if (hiddenForkLink && hiddenForkLink.href) {
                                 forkBtnClickedAt = Date.now();
@@ -2632,5 +2974,342 @@
         }
 
         executeGhTask();
+    }
+
+    // ==========================================
+    // PART 4: TIKTOK SMART HEAVY-LOAD EXECUTOR (FOLLOW & LIKE)
+    // ==========================================
+    if (host.includes('tiktok.com')) {
+        if (host.startsWith('vt.') || host.startsWith('vm.')) {
+            return;
+        }
+
+        const isRunning = GM_getValue('pr_auto_running', false);
+        const taskInfo = GM_getValue('pr_task_info', null);
+
+        if (
+            !isRunning ||
+            !taskInfo ||
+            taskInfo.platform !== 'tiktok' ||
+            taskInfo.status !== 'pending' ||
+            Date.now() - taskInfo.timestamp > 75000
+        ) {
+            return;
+        }
+
+        const pathLower = window.location.pathname.toLowerCase();
+
+        if (!taskInfo.isShort && taskInfo.targetKey) {
+            if (taskInfo.taskType === 'tt_follow' && !pathLower.includes(taskInfo.targetKey)) {
+                return;
+            }
+            if (taskInfo.taskType === 'tt_like' && !pathLower.includes(taskInfo.targetKey)) {
+                return;
+            }
+        }
+
+        const prof = SPEED_PROFILES[taskInfo.speedMode] || SPEED_PROFILES.turbo;
+        let lastHeartbeatAt = 0;
+
+        function sendHeartbeat() {
+            if (Date.now() - lastHeartbeatAt < 1500) return;
+            lastHeartbeatAt = Date.now();
+            taskInfo.heartbeat = Date.now();
+            GM_setValue('pr_task_info', taskInfo);
+        }
+
+        function hasTtText(phrases) {
+            const bodyTxt = (document.body?.innerText || '').toLowerCase();
+            return phrases.some((p) => bodyTxt.includes(p.toLowerCase()));
+        }
+
+        function isPageStillLoading() {
+            if (document.readyState !== 'complete') return true;
+            const hasSkeleton = !!getVisible('[class*="Skeleton" i], [data-e2e*="loading" i], [class*="LoadingCircle" i], [class*="Spinner" i]');
+            if (hasSkeleton) return true;
+            const textLen = (document.body?.innerText || '').trim().length;
+            return textLen < 40;
+        }
+
+        function showTtBanner(msg, bg = '#16a34a', showCloseBtn = false) {
+            let banner = document.getElementById('pr-tt-toast');
+            if (!banner) {
+                banner = document.createElement('div');
+                banner.id = 'pr-tt-toast';
+                banner.style.cssText = `
+                    position: fixed;
+                    bottom: 16px;
+                    left: 12px;
+                    right: 12px;
+                    z-index: 999999;
+                    padding: 10px 14px;
+                    border-radius: 10px;
+                    color: #fff;
+                    font-family: system-ui, sans-serif;
+                    font-size: 13px;
+                    font-weight: 700;
+                    box-shadow: 0 6px 20px rgba(0,0,0,0.45);
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 8px;
+                `;
+                document.body.appendChild(banner);
+            }
+            banner.style.backgroundColor = bg;
+            banner.innerHTML = '';
+            const span = document.createElement('span');
+            span.textContent = msg;
+            banner.appendChild(span);
+
+            if (showCloseBtn) {
+                const cBtn = document.createElement('button');
+                cBtn.textContent = 'Close Tab';
+                cBtn.style.cssText = 'background:#fff;color:#111;border:none;border-radius:6px;padding:6px 10px;font-weight:700;cursor:pointer;flex-shrink:0;';
+                cBtn.onclick = safeCloseWindow;
+                banner.appendChild(cBtn);
+            }
+        }
+
+        async function finishTtTask(status = 'done', customDelay = null) {
+            const d = customDelay !== null ? customDelay : rand(prof.extCloseDelay[0], prof.extCloseDelay[1]);
+            await sleep(d);
+            taskInfo.status = status;
+            taskInfo.heartbeat = Date.now();
+            GM_setValue('pr_task_info', taskInfo);
+            safeCloseWindow();
+            setTimeout(() => {
+                showTtBanner('✅ TikTok টাস্ক সম্পন্ন! অটো ক্লোজ না হলে ট্যাবটি বন্ধ করুন।', '#16a34a', true);
+            }, 1500);
+        }
+
+        function isInSuggestedSection(el) {
+            if (!el) return false;
+            return !!el.closest('[data-e2e*="suggest" i], [class*="UserCard" i], [class*="Suggested" i]');
+        }
+
+        function isInCommentSection(el) {
+            if (!el) return false;
+            return !!el.closest('[data-e2e*="comment-item" i], [data-e2e*="comment-list" i], [data-e2e*="comment-like" i], [class*="CommentItem" i], [class*="CommentList" i]');
+        }
+
+        function getTtFollowButton() {
+            const buttons = Array.from(document.querySelectorAll('button[data-e2e="follow-button"], button[data-testid="tux-web-button"][data-e2e="follow-button"]'))
+                .filter((b) => isVisible(b) && !isInSuggestedSection(b));
+
+            if (!buttons.length) return null;
+
+            const expectedUser = (taskInfo.targetUser || taskInfo.targetKey || '').toLowerCase();
+            if (expectedUser && !taskInfo.isShort) {
+                const byLabel = buttons.find((b) => (b.getAttribute('aria-label') || '').toLowerCase().includes(expectedUser));
+                if (byLabel) return byLabel;
+            }
+
+            buttons.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+            return buttons[0];
+        }
+
+        function getTtFollowState(btn) {
+            if (!btn) return 'none';
+            const textEl = btn.querySelector('[data-testid="tux-web-text"]') || btn;
+            const txt = (textEl.innerText || textEl.textContent || '').trim();
+            const aria = (btn.getAttribute('aria-label') || '').trim();
+
+            if (/^(Following|Friends|Requested|Unfollow|অনুসরণ করছেন|বন্ধু)$/i.test(txt) || /^(Following|Friends|Requested|Unfollow)\b/i.test(aria)) {
+                return 'followed';
+            }
+            if (/^(Follow|Follow back|ফলো করুন)$/i.test(txt) || /^Follow\b/i.test(aria)) {
+                return 'follow';
+            }
+            return 'unknown';
+        }
+
+        function isHeartColorLiked(btn) {
+            if (!btn) return false;
+            const nodes = [
+                btn,
+                btn.querySelector('[data-e2e="like-icon"]'),
+                btn.querySelector('[data-e2e="browse-like-icon"]'),
+                btn.querySelector('svg'),
+                btn.querySelector('path'),
+                btn.querySelector('span')
+            ].filter(Boolean);
+
+            for (const node of nodes) {
+                const attrColor = (node.getAttribute('color') || '') + ' ' + (node.getAttribute('fill') || '');
+                const compStyle = window.getComputedStyle(node);
+                const samples = [attrColor, compStyle.color || '', compStyle.fill || ''];
+
+                for (const c of samples) {
+                    const m = c.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+                    if (m) {
+                        const r = parseInt(m[1], 10);
+                        const g = parseInt(m[2], 10);
+                        const b = parseInt(m[3], 10);
+                        if (r > 180 && g < 120 && b < 140) return true;
+                    }
+                    if (/#(?:fe2c55|ff2c55|ef2950|ff3b5c|e11d48|f43f5e)/i.test(c)) return true;
+                }
+            }
+            return false;
+        }
+
+        function getTtLikeButton() {
+            const e2eIcons = Array.from(document.querySelectorAll('[data-e2e="browse-like-icon"], [data-e2e="like-icon"]'))
+                .filter((el) => isVisible(el) && !isInCommentSection(el));
+            for (const icon of e2eIcons) {
+                const btn = icon.closest('button, [role="button"]') || icon;
+                if (isVisible(btn)) return btn;
+            }
+
+            const tuxBtns = Array.from(document.querySelectorAll('button[data-testid="tux-web-icon-button"]'))
+                .filter((b) => isVisible(b) && !isInCommentSection(b) && !!b.querySelector('svg path[d^="M24 9.44"], svg path[d^="M24 9."]'));
+            if (tuxBtns.length) return tuxBtns[0];
+
+            const ariaBtn = Array.from(document.querySelectorAll('button[aria-label*="like" i], button[aria-label*="unlike" i]'))
+                .find((b) => isVisible(b) && !isInCommentSection(b) && /like (video|photo|post)|unlike|remove like/i.test(b.getAttribute('aria-label') || ''));
+            return ariaBtn || null;
+        }
+
+        function isTtLiked(btn) {
+            if (!btn) return false;
+            if (btn.getAttribute('aria-pressed') === 'true') return true;
+            const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
+            if (aria.includes('unlike') || aria.includes('remove like')) return true;
+            return isHeartColorLiked(btn);
+        }
+
+        async function executeTtTask() {
+            const startTime = Date.now();
+            const maxWait = 38000;
+            let clickedAt = 0;
+            let clickCount = 0;
+            let lastToastMsg = '';
+
+            const setToast = (msg, bg) => {
+                if (lastToastMsg !== msg) {
+                    lastToastMsg = msg;
+                    showTtBanner(msg, bg, false);
+                }
+            };
+
+            sendHeartbeat();
+            setToast('⏳ TikTok লোড হচ্ছে... অনুগ্রহ করে অপেক্ষা করুন', '#0f172a');
+
+            while (Date.now() - startTime < maxWait) {
+                const elapsed = Date.now() - startTime;
+                sendHeartbeat();
+
+                if (pathLower.includes('/login')) {
+                    await finishTtTask('auth_error', 50);
+                    return;
+                }
+
+                if (getVisible('#captcha_container, .captcha_verify_container, [id*="captcha-verify" i]')) {
+                    await finishTtTask('rate_limited', 50);
+                    return;
+                }
+
+                if (elapsed > 3500 && getVisible('button[data-e2e="top-login-button"]')) {
+                    await finishTtTask('auth_error', 50);
+                    return;
+                }
+
+                if (
+                    elapsed > 2200 &&
+                    hasTtText([
+                        "couldn't find this account",
+                        'video currently unavailable',
+                        "this page isn't available",
+                        'content isn’t available',
+                        "content isn't available"
+                    ])
+                ) {
+                    await finishTtTask('broken', 50);
+                    return;
+                }
+
+                if (taskInfo.taskType === 'tt_follow') {
+                    const followBtn = getTtFollowButton();
+                    if (followBtn) {
+                        const state = getTtFollowState(followBtn);
+                        if (state === 'followed') {
+                            setToast('✅ Follow সম্পন্ন!', '#16a34a');
+                            await finishTtTask('done');
+                            return;
+                        }
+                        if (state === 'follow' && (!clickedAt || (Date.now() - clickedAt > 2800 && clickCount < 3))) {
+                            setToast('🎯 Follow বাটন পাওয়া গেছে! ক্লিক হচ্ছে...', '#2563eb');
+                            await sleep(Math.max(180, rand(prof.extPreClick[0], prof.extPreClick[1])));
+                            followBtn.scrollIntoView({ block: 'center' });
+                            followBtn.click();
+                            clickedAt = Date.now();
+                            clickCount += 1;
+                            await sleep(500);
+                            continue;
+                        }
+                        if (clickCount >= 3 && Date.now() - clickedAt > 2000) {
+                            await finishTtTask('done', 100);
+                            return;
+                        }
+                    } else if (!clickedAt) {
+                        const sec = (elapsed / 1000).toFixed(0);
+                        const stillLoading = isPageStillLoading();
+                        setToast(
+                            stillLoading
+                                ? `⏳ TikTok প্রোফাইল লোড হচ্ছে (${sec}s)...`
+                                : `🔍 Follow বাটন খোঁজা হচ্ছে (${sec}s)...`,
+                            '#334155'
+                        );
+                        if (!stillLoading && elapsed > 28000) {
+                            await finishTtTask('broken', 50);
+                            return;
+                        }
+                    }
+                } else {
+                    const likeBtn = getTtLikeButton();
+                    if (likeBtn) {
+                        if (isTtLiked(likeBtn)) {
+                            setToast('✅ Like সম্পন্ন!', '#16a34a');
+                            await finishTtTask('done');
+                            return;
+                        }
+                        if (!clickedAt || (Date.now() - clickedAt > 2800 && clickCount < 3)) {
+                            setToast('❤️ Like বাটন পাওয়া গেছে! ক্লিক হচ্ছে...', '#e11d48');
+                            await sleep(Math.max(180, rand(prof.extPreClick[0], prof.extPreClick[1])));
+                            likeBtn.scrollIntoView({ block: 'center' });
+                            likeBtn.click();
+                            clickedAt = Date.now();
+                            clickCount += 1;
+                            await sleep(500);
+                            continue;
+                        }
+                        if (clickCount >= 3 && Date.now() - clickedAt > 2000) {
+                            await finishTtTask('done', 100);
+                            return;
+                        }
+                    } else if (!clickedAt) {
+                        const sec = (elapsed / 1000).toFixed(0);
+                        const stillLoading = isPageStillLoading();
+                        setToast(
+                            stillLoading
+                                ? `⏳ TikTok পোস্ট লোড হচ্ছে (${sec}s)...`
+                                : `🔍 Like বাটন খোঁজা হচ্ছে (${sec}s)...`,
+                            '#334155'
+                        );
+                        if (!stillLoading && elapsed > 28000) {
+                            await finishTtTask('broken', 50);
+                            return;
+                        }
+                    }
+                }
+
+                await sleep(Math.max(150, prof.extPoll));
+            }
+
+            await finishTtTask(clickedAt ? 'done' : 'broken', 50);
+        }
+
+        executeTtTask();
     }
 })();
