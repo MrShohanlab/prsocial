@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         PR.SOCIAL All-in-One Smart Auto Bot (Sheet Controlled Mobile Mises Pro)
 // @namespace    http://tampermonkey.net/
-// @version      5.4
-// @description  Mobile Mises Edition: Google Sheet Controlled Automation (User Auth, Smart Expiry Status, Remote ON/OFF, Daily Income Sync + Smart IG/GH/TikTok Rotation & Limit Manager)
+// @version      5.6
+// @description  Mobile Mises Edition: Google Sheet Controlled Automation (Daily 500 Limit, Priority: IG -> TikTok -> GitHub, Smart Expiry Status, Remote ON/OFF, Daily Income Sync + Limit Manager)
 // @match        https://pr.social/*
 // @match        https://*.instagram.com/*
 // @match        https://instagram.com/*
@@ -33,11 +33,12 @@
     const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
     const supportsDisplayCapture = !!(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
 
-    const PLATFORMS = ['instagram', 'github', 'tiktok'];
+    // ✅ PRIORITY ORDER: আগে Instagram -> তারপর TikTok -> সবশেষে GitHub
+    const PLATFORMS = ['instagram', 'tiktok', 'github'];
     const PLAT_META = {
         instagram: { short: 'IG', name: 'Instagram', color: '#38bdf8' },
-        github: { short: 'GH', name: 'GitHub', color: '#60a5fa' },
-        tiktok: { short: 'TT', name: 'TikTok', color: '#f472b6' }
+        tiktok: { short: 'TT', name: 'TikTok', color: '#f472b6' },
+        github: { short: 'GH', name: 'GitHub', color: '#60a5fa' }
     };
 
     const SPEED_PROFILES = {
@@ -82,13 +83,13 @@
     const SPEED_ORDER = ['turbo', 'fast', 'safe'];
     const WORK_MODES = [
         { key: 'all_nocmt', label: 'Auto (No Cmt)' },
-        { key: 'all', label: 'All (IG+GH+TT)' },
+        { key: 'all', label: 'All (IG+TT+GH)' },
         { key: 'ig_all', label: 'IG Only' },
         { key: 'ig_fl', label: 'IG (F+L)' },
         { key: 'ig_f', label: 'IG Follow' },
-        { key: 'gh', label: 'GH Only' },
         { key: 'tt', label: 'TT Only' },
-        { key: 'tt_f', label: 'TT Follow' }
+        { key: 'tt_f', label: 'TT Follow' },
+        { key: 'gh', label: 'GH Only' }
     ];
 
     function isVisible(el) {
@@ -243,6 +244,8 @@
         let authErrorMsg = '';
         let sheetTodayStats = { tasks: 0, earned: 0 };
         let expiryInfo = { statusText: '', daysLeft: null, dateStr: '', isExpired: false };
+        let dailyTaskLimit = 500;
+        let isDailyLimitHit = false;
         let pendingSync = GM_getValue('pr_pending_sync', { tasks: 0, earned: 0 });
         let lastSheetSyncAt = 0;
         let isSyncingSheet = false;
@@ -258,17 +261,20 @@
 
         let platformLimits = GM_getValue('pr_platform_limits', {
             instagram: 0,
-            github: 0,
-            tiktok: 0
+            tiktok: 0,
+            github: 0
         });
         if (!platformLimits || typeof platformLimits !== 'object') {
-            platformLimits = { instagram: 0, github: 0, tiktok: 0 };
+            platformLimits = { instagram: 0, tiktok: 0, github: 0 };
         }
         const legacyIgLimit = GM_getValue('pr_ig_limit_until', 0);
         if (legacyIgLimit > (platformLimits.instagram || 0)) {
             platformLimits.instagram = legacyIgLimit;
             GM_setValue('pr_platform_limits', platformLimits);
         }
+
+        let lastLimitSetAt = 0;
+        let lastLimitedPlat = '';
 
         let isHidden = GM_getValue('pr_hud_hidden', false);
         let isFullHidden = GM_getValue('pr_hud_full_hidden', false);
@@ -301,9 +307,10 @@
         }
 
         function getAllowedPlatforms() {
-            if (isDualMode()) return ['instagram', 'github', 'tiktok'];
+            // ✅ Exact order: Instagram -> TikTok -> GitHub
+            if (isDualMode()) return ['instagram', 'tiktok', 'github'];
+            if (workMode === 'tt' || workMode === 'tt_f') return ['tiktok'];
             if (workMode === 'gh') return ['github'];
-            if (isTtOnlyMode()) return ['tiktok'];
             return ['instagram'];
         }
 
@@ -327,6 +334,8 @@
             if (!PLATFORMS.includes(plat)) return;
             const until = Date.now() + Math.max(30000, durationMs);
             platformLimits[plat] = until;
+            lastLimitSetAt = Date.now();
+            lastLimitedPlat = plat;
             GM_setValue('pr_platform_limits', platformLimits);
             if (plat === 'instagram') GM_setValue('pr_ig_limit_until', until);
             updateLimitBadge();
@@ -343,7 +352,9 @@
         }
 
         function clearAllPlatLimits() {
-            platformLimits = { instagram: 0, github: 0, tiktok: 0 };
+            platformLimits = { instagram: 0, tiktok: 0, github: 0 };
+            lastLimitSetAt = 0;
+            lastLimitedPlat = '';
             GM_setValue('pr_platform_limits', platformLimits);
             GM_setValue('pr_ig_limit_until', 0);
             updateLimitBadge();
@@ -384,6 +395,7 @@
             if (!creds || !creds.userId || !creds.password) {
                 isAuthActive = false;
                 isRunning = false;
+                isDailyLimitHit = false;
                 GM_setValue('pr_auto_running', false);
                 updateUI();
                 return { ok: false, code: 'NO_CREDS' };
@@ -415,7 +427,9 @@
                 authCreds = creds;
                 GM_setValue('pr_sheet_creds', authCreds);
                 isAuthActive = true;
+                isDailyLimitHit = false;
                 authErrorMsg = '';
+                dailyTaskLimit = Number(res.dailyLimit || dailyTaskLimit || 500);
                 sheetTodayStats = {
                     tasks: Number(res.todayTasks || 0),
                     earned: Number(res.todayEarned || 0)
@@ -436,16 +450,32 @@
                     pendingSync.earned = Math.max(0, Number(((pendingSync.earned || 0) - sentEarned).toFixed(6)));
                     GM_setValue('pr_pending_sync', pendingSync);
                 }
-                isAuthActive = false;
-                isRunning = false;
-                GM_setValue('pr_auto_running', false);
+                authCreds = creds;
+                GM_setValue('pr_sheet_creds', authCreds);
+                dailyTaskLimit = Number(res.dailyLimit || dailyTaskLimit || 500);
+                sheetTodayStats = {
+                    tasks: Number(res.todayTasks || sheetTodayStats.tasks || 0),
+                    earned: Number(res.todayEarned || sheetTodayStats.earned || 0)
+                };
                 expiryInfo = {
                     statusText: String(res.expiryStatus || res.message || ''),
                     daysLeft: res.daysLeft === undefined ? null : res.daysLeft,
                     dateStr: String(res.expiryDate || ''),
                     isExpired: res.reason === 'EXPIRED' || res.reason === 'INVALID_EXPIRY'
                 };
-                authErrorMsg = res.message || 'Account turned OFF by Admin';
+                isRunning = false;
+                GM_setValue('pr_auto_running', false);
+
+                if (res.reason === 'DAILY_LIMIT') {
+                    isAuthActive = true;
+                    isDailyLimitHit = true;
+                    authErrorMsg = '';
+                    setStatus(res.message || `🛑 আজকের ডেইলি লিমিট পূর্ণ (${sheetTodayStats.tasks}/${dailyTaskLimit})!`, '#f87171');
+                } else {
+                    isAuthActive = false;
+                    isDailyLimitHit = false;
+                    authErrorMsg = res.message || 'Account turned OFF by Admin';
+                }
                 updateUI();
                 return res;
             }
@@ -453,6 +483,7 @@
             if (res && res.code === 'INVALID_AUTH') {
                 isAuthActive = false;
                 isRunning = false;
+                isDailyLimitHit = false;
                 GM_setValue('pr_auto_running', false);
                 authCreds = null;
                 GM_setValue('pr_sheet_creds', null);
@@ -645,7 +676,7 @@
                     ">
                         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                             <span id="pr-user-label" style="white-space:nowrap;">👤 -</span>
-                            <span id="pr-sheet-date" style="white-space:nowrap;color:#64748b;font-size:10px;"></span>
+                            <span id="pr-sheet-date" style="white-space:nowrap;color:#cbd5e1;font-size:10.5px;font-weight:600;">Sheet: 0/500 | $0.0000</span>
                         </div>
                         <div id="pr-sheet-today" style="
                             background: rgba(15, 23, 42, 0.9);
@@ -659,7 +690,7 @@
                             text-align: center;
                             white-space: normal;
                             word-break: break-word;
-                        ">Sheet: লোড হচ্ছে...</div>
+                        ">মেয়াদ লোড হচ্ছে...</div>
                     </div>
                     <div style="display:flex;gap:5px;margin-bottom:6px;">
                         <button id="pr-toggle-btn" style="flex:1;padding:9px 5px;border:none;border-radius:8px;font-weight:700;cursor:pointer;color:#fff;font-size:12px;"></button>
@@ -777,11 +808,22 @@
         }
 
         function renderExpiryBadge() {
-            // ডানপাশে আগের মতোই Sheet: 138 | $0.2757 দেখাবে
-            sheetDateEl.textContent = `Sheet: ${sheetTodayStats.tasks} | $${sheetTodayStats.earned.toFixed(4)}`;
-            sheetDateEl.style.color = '#cbd5e1';
+            // ডানপাশে Sheet: 138/500 | $0.2757 দেখাবে
+            const limitPart = dailyTaskLimit > 0 ? `/${dailyTaskLimit}` : '';
+            sheetDateEl.textContent = `Sheet: ${sheetTodayStats.tasks}${limitPart} | $${sheetTodayStats.earned.toFixed(4)}`;
+            sheetDateEl.style.color = isDailyLimitHit ? '#f87171' : '#cbd5e1';
             sheetDateEl.style.fontSize = '10.5px';
             sheetDateEl.style.fontWeight = '600';
+
+            // ডেইলি লিমিট (৫০০) পূর্ণ হলে লাল ব্যাজ দেখাবে
+            if (isDailyLimitHit) {
+                sheetTodayEl.textContent = `🛑 ডেইলি লিমিট পূর্ণ (${sheetTodayStats.tasks}/${dailyTaskLimit}) • আগামীকাল চালু হবে`;
+                sheetTodayEl.title = expiryInfo.dateStr ? `মেয়াদের শেষ তারিখ: ${expiryInfo.dateStr}` : '';
+                sheetTodayEl.style.color = '#f87171';
+                sheetTodayEl.style.borderColor = 'rgba(248, 113, 113, 0.5)';
+                sheetTodayEl.style.backgroundColor = 'rgba(127, 29, 29, 0.4)';
+                return;
+            }
 
             // নিচের রঙিন বক্সে স্মার্ট মেয়াদের স্ট্যাটাস দেখাবে
             let txt = expiryInfo.statusText || 'সক্রিয়';
@@ -900,6 +942,7 @@
             e.stopPropagation();
             isRunning = false;
             isAuthActive = false;
+            isDailyLimitHit = false;
             authCreds = null;
             authErrorMsg = '';
             expiryInfo = { statusText: '', daysLeft: null, dateStr: '', isExpired: false };
@@ -1415,8 +1458,8 @@
             const t = getCurrentPanelHeadingText();
             if (!t) return null;
             if (/Instagram/i.test(t) && /(ফলো|লাইক|কমেন্ট)/i.test(t)) return 'instagram';
-            if (/GitHub/i.test(t) && /(স্টার|ফলো|ফর্ক)/i.test(t)) return 'github';
             if (/TikTok/i.test(t) && /(ফলো|লাইক)/i.test(t)) return 'tiktok';
+            if (/GitHub/i.test(t) && /(স্টার|ফলো|ফর্ক)/i.test(t)) return 'github';
             if (!/Instagram|GitHub|TikTok/i.test(t)) return 'other';
             return null;
         }
@@ -1437,13 +1480,13 @@
 
         function getCardTaskType(txt) {
             if (/Instagram-?এ কমেন্ট|Instagram কমেন্ট/i.test(txt)) return { platform: 'instagram', taskType: 'comment' };
-            if (/Instagram ফলো/i.test(txt)) return { platform: 'instagram', taskType: 'follow' };
-            if (/Instagram লাইক/i.test(txt)) return { platform: 'instagram', taskType: 'like' };
+            if (/Instagram[-\s]*(ফলো|follow)/i.test(txt)) return { platform: 'instagram', taskType: 'follow' };
+            if (/Instagram[-\s]*(লাইক|like)/i.test(txt)) return { platform: 'instagram', taskType: 'like' };
+            if (/TikTok[-\s]*(ফলো|follow)/i.test(txt)) return { platform: 'tiktok', taskType: 'tt_follow' };
+            if (/TikTok[-\s]*(লাইক|like)/i.test(txt)) return { platform: 'tiktok', taskType: 'tt_like' };
             if (/GitHub-?এ ফর্ক|GitHub ফর্ক/i.test(txt)) return { platform: 'github', taskType: 'gh_fork' };
             if (/GitHub-?এ স্টার|GitHub স্টার/i.test(txt)) return { platform: 'github', taskType: 'gh_star' };
-            if (/GitHub ফলো/i.test(txt)) return { platform: 'github', taskType: 'gh_follow' };
-            if (/TikTok ফলো/i.test(txt)) return { platform: 'tiktok', taskType: 'tt_follow' };
-            if (/TikTok লাইক/i.test(txt)) return { platform: 'tiktok', taskType: 'tt_like' };
+            if (/GitHub[-\s]*(ফলো|follow)/i.test(txt)) return { platform: 'github', taskType: 'gh_follow' };
             return null;
         }
 
@@ -1484,7 +1527,11 @@
 
             if (!matches.length) return null;
 
+            // ✅ Priority sort: আগে Instagram (0), তারপর TikTok (1), সবশেষে GitHub (2)
             matches.sort((a, b) => {
+                const pA = PLATFORMS.indexOf(a.info.platform);
+                const pB = PLATFORMS.indexOf(b.info.platform);
+                if (pA !== pB) return pA - pB;
                 const topA = a.el.getBoundingClientRect().top;
                 const topB = b.el.getBoundingClientRect().top;
                 if (Math.abs(topA - topB) > 12) return topA - topB;
@@ -1494,14 +1541,39 @@
             return matches[0];
         }
 
+        function isBtnSelected(btn) {
+            if (!btn) return false;
+            return (
+                btn.getAttribute('aria-pressed') === 'true' ||
+                btn.getAttribute('aria-selected') === 'true' ||
+                btn.classList.contains('active')
+            );
+        }
+
         function findNetBtn(net) {
             if (net === 'all') {
                 return (
                     getVisible('button.sl[data-net="all"]') ||
                     getVisible('button[data-net="all"]') ||
                     getVisible('button.sl[data-net=""]') ||
-                    Array.from(document.querySelectorAll('button.sl, nav button, aside button')).find(
+                    Array.from(document.querySelectorAll('button.sl, nav button, aside button, [role="tab"]')).find(
                         (b) => isVisible(b) && /সব নেটওয়ার্ক|সব নেটওয়ার্ক|all networks/i.test(b.textContent || '')
+                    ) ||
+                    null
+                );
+            }
+            if (net === 'tiktok') {
+                return (
+                    getVisible('button.sl[data-net="tiktok"]') ||
+                    getVisible('button[data-net="tiktok"]') ||
+                    getVisible('button[data-net="tt"]') ||
+                    getVisible('[data-net*="tik" i]') ||
+                    document.querySelector('button.sl[data-net="tiktok"]') ||
+                    document.querySelector('button[data-net="tiktok"]') ||
+                    document.querySelector('button[data-net="tt"]') ||
+                    document.querySelector('[data-net*="tik" i]') ||
+                    Array.from(document.querySelectorAll('button.sl, nav button, aside button, main button, a, [role="tab"], [role="button"]')).find(
+                        (b) => isVisible(b) && /tiktok|tik\s*tok|টিকটক/i.test(b.textContent || '')
                     ) ||
                     null
                 );
@@ -1510,79 +1582,50 @@
                 getVisible(`button.sl[data-net="${net}"]`) ||
                 getVisible(`button[data-net="${net}"]`) ||
                 document.querySelector(`button.sl[data-net="${net}"]`) ||
-                document.querySelector(`button[data-net="${net}"]`) ||
-                (net === 'tiktok'
-                    ? Array.from(document.querySelectorAll('button.sl, nav button, aside button')).find(
-                          (b) => isVisible(b) && /tiktok/i.test(b.textContent || '')
-                      )
-                    : null)
+                document.querySelector(`button[data-net="${net}"]`)
             );
         }
 
         function isOnAllTab() {
-            const allBtn = findNetBtn('all');
-            return !!(allBtn && allBtn.getAttribute('aria-pressed') === 'true');
+            return isBtnSelected(findNetBtn('all'));
         }
 
         function isOnInstagramTab() {
-            const igBtn = findNetBtn('instagram');
-            if (igBtn && igBtn.getAttribute('aria-pressed') === 'true') return true;
-            if (isOnAllTab()) return false;
-            const ghBtn = findNetBtn('github');
-            const ttBtn = findNetBtn('tiktok');
-            if ((ghBtn && ghBtn.getAttribute('aria-pressed') === 'true') || (ttBtn && ttBtn.getAttribute('aria-pressed') === 'true')) {
-                return false;
-            }
+            if (isBtnSelected(findNetBtn('instagram'))) return true;
+            if (isOnAllTab() || isBtnSelected(findNetBtn('tiktok')) || isBtnSelected(findNetBtn('github'))) return false;
             const txt = document.body?.innerText || '';
             return txt.includes('এই মুহূর্তে কোনো Instagram টাস্ক নেই');
         }
 
-        function isOnGithubTab() {
-            const ghBtn = findNetBtn('github');
-            if (ghBtn && ghBtn.getAttribute('aria-pressed') === 'true') return true;
-            if (isOnAllTab()) return false;
-            const igBtn = findNetBtn('instagram');
-            const ttBtn = findNetBtn('tiktok');
-            if ((igBtn && igBtn.getAttribute('aria-pressed') === 'true') || (ttBtn && ttBtn.getAttribute('aria-pressed') === 'true')) {
-                return false;
-            }
+        function isOnTiktokTab() {
+            if (isBtnSelected(findNetBtn('tiktok'))) return true;
+            if (isOnAllTab() || isBtnSelected(findNetBtn('instagram')) || isBtnSelected(findNetBtn('github'))) return false;
             const txt = document.body?.innerText || '';
-            return (
-                txt.includes('এই মুহূর্তে কোনো GitHub টাস্ক নেই') ||
-                txt.includes('GitHub-এ স্টার') ||
-                txt.includes('GitHub-এ ফর্ক') ||
-                txt.includes('GitHub ফলো')
-            );
+            return txt.includes('এই মুহূর্তে কোনো TikTok টাস্ক নেই');
         }
 
-        function isOnTiktokTab() {
-            const ttBtn = findNetBtn('tiktok');
-            if (ttBtn && ttBtn.getAttribute('aria-pressed') === 'true') return true;
-            if (isOnAllTab()) return false;
-            const ghBtn = findNetBtn('github');
-            const igBtn = findNetBtn('instagram');
-            if ((ghBtn && ghBtn.getAttribute('aria-pressed') === 'true') || (igBtn && igBtn.getAttribute('aria-pressed') === 'true')) {
-                return false;
-            }
+        function isOnGithubTab() {
+            if (isBtnSelected(findNetBtn('github'))) return true;
+            if (isOnAllTab() || isBtnSelected(findNetBtn('instagram')) || isBtnSelected(findNetBtn('tiktok'))) return false;
             const txt = document.body?.innerText || '';
-            return (
-                txt.includes('এই মুহূর্তে কোনো TikTok টাস্ক নেই') ||
-                txt.includes('TikTok ফলো') ||
-                txt.includes('TikTok লাইক')
-            );
+            return txt.includes('এই মুহূর্তে কোনো GitHub টাস্ক নেই');
         }
 
         function getActiveTabPlatform() {
+            if (isBtnSelected(findNetBtn('all'))) return null;
+            if (isBtnSelected(findNetBtn('instagram'))) return 'instagram';
+            if (isBtnSelected(findNetBtn('tiktok'))) return 'tiktok';
+            if (isBtnSelected(findNetBtn('github'))) return 'github';
+
             if (isOnInstagramTab()) return 'instagram';
-            if (isOnGithubTab()) return 'github';
             if (isOnTiktokTab()) return 'tiktok';
-            return null;
+            if (isOnGithubTab()) return 'github';
+
+            const pp = getCurrentPanelPlatform();
+            return PLATFORMS.includes(pp) ? pp : null;
         }
 
         function detectPlatformTimeLimit(forcedPlat = null) {
-            const activePlat = forcedPlat || getActiveTabPlatform() || getCurrentPanelPlatform();
-            if (!activePlat || !PLATFORMS.includes(activePlat)) return null;
-
             const txt = document.body?.innerText || '';
             const limitPhrases = [
                 'আপনার অ্যাকাউন্ট নিরাপদ রাখতে একটি বিরতি',
@@ -1604,12 +1647,27 @@
             const matchedPhrase = limitPhrases.find((p) => txt.toLowerCase().includes(p.toLowerCase()));
             if (!matchedPhrase) return null;
 
-            let targetPlat = activePlat;
             const idx = txt.toLowerCase().indexOf(matchedPhrase.toLowerCase());
             const snippet = txt.slice(Math.max(0, idx - 120), Math.min(txt.length, idx + 220));
-            if (/tiktok/i.test(snippet) && !/instagram|github/i.test(snippet)) targetPlat = 'tiktok';
-            else if (/github/i.test(snippet) && !/instagram|tiktok/i.test(snippet)) targetPlat = 'github';
-            else if (/instagram/i.test(snippet) && !/github|tiktok/i.test(snippet)) targetPlat = 'instagram';
+
+            let explicitPlat = null;
+            if (/tiktok/i.test(snippet) && !/instagram|github/i.test(snippet)) explicitPlat = 'tiktok';
+            else if (/github/i.test(snippet) && !/instagram|tiktok/i.test(snippet)) explicitPlat = 'github';
+            else if (/instagram/i.test(snippet) && !/github|tiktok/i.test(snippet)) explicitPlat = 'instagram';
+
+            const activePlat = forcedPlat || getActiveTabPlatform() || getCurrentPanelPlatform();
+            const targetPlat = explicitPlat || activePlat;
+            if (!targetPlat || !PLATFORMS.includes(targetPlat)) return null;
+
+            // Instagram লিমিট খাওয়ার ঠিক পরপরই পুরনো ব্যানার দেখে TikTok/GitHub ভুল করে লিমিটেড না করা
+            if (!explicitPlat && lastLimitSetAt && Date.now() - lastLimitSetAt < 2200 && targetPlat !== lastLimitedPlat) {
+                return null;
+            }
+
+            if (!explicitPlat && forcedPlat) {
+                const curSelected = getActiveTabPlatform();
+                if (curSelected && curSelected !== forcedPlat) return null;
+            }
 
             const normSnippet = normalizeDigits(snippet);
             const timeMatch = normSnippet.match(/(\d+\s*(?:ঘণ্টা|ঘন্টা|মিনিট|সেকেন্ড|hours?|hrs?|minutes?|mins?|seconds?|secs?))/i);
@@ -1625,12 +1683,16 @@
         async function clickNetTab(net) {
             const btn = findNetBtn(net);
             if (!btn) return false;
-            btn.scrollIntoView({ block: 'nearest' });
+            try {
+                btn.scrollIntoView({ block: 'nearest', inline: 'center' });
+            } catch {}
             btn.click();
             if (PLATFORMS.includes(net)) lastVisitedPlat = net;
+            await waitUntil(() => isBtnSelected(findNetBtn(net)), 900, 90);
             return true;
         }
 
+        // ✅ Strict priority switcher: সবসময় Instagram -> TikTok -> GitHub অর্ডারে চেক করবে
         async function smartSwitchOrRefresh() {
             lastNetRefreshAt = Date.now();
             const ready = getReadyPlatforms();
@@ -1663,10 +1725,7 @@
                 return;
             }
 
-            const curIdx = ready.indexOf(cur);
-            const ordered = curIdx >= 0
-                ? [...ready.slice(curIdx + 1), ...ready.slice(0, curIdx)]
-                : [...ready];
+            const ordered = ready.filter((p) => p !== cur);
 
             for (const targetPlat of ordered) {
                 if (!isRunning || !isAuthActive) return;
@@ -1676,7 +1735,7 @@
                 const meta = PLAT_META[targetPlat];
                 setStatus(`🔄 Checking ${meta.short}...`, meta.color);
                 await clickNetTab(targetPlat);
-                await sleep(1700);
+                await sleep(targetPlat === 'tiktok' ? 2000 : 1700);
                 if (!isRunning || !isAuthActive) return;
 
                 const lim = detectPlatformTimeLimit(targetPlat);
@@ -1696,6 +1755,11 @@
                 }
             }
 
+            const topReady = getReadyPlatforms()[0];
+            if (topReady && getActiveTabPlatform() !== topReady) {
+                await clickNetTab(topReady);
+                await sleep(900);
+            }
             noTaskSince = 0;
         }
 
@@ -1771,6 +1835,19 @@
             GM_setValue('pr_pending_sync', pendingSync);
 
             currentReward = 0;
+
+            // ✅ ডেইলি ৫০০ লিমিট পূর্ণ হওয়া মাত্রই সাথে সাথে বন্ধ + Sheet-এ সিঙ্ক
+            const estTotal = (sheetTodayStats.tasks || 0) + (pendingSync.tasks || 0);
+            if (dailyTaskLimit > 0 && estTotal >= dailyTaskLimit) {
+                isRunning = false;
+                isDailyLimitHit = true;
+                GM_setValue('pr_auto_running', false);
+                setStatus(`🛑 আজকের ডেইলি লিমিট পূর্ণ (${estTotal}/${dailyTaskLimit})! আগামীকাল আবার চলবে।`, '#f87171');
+                updateUI();
+                syncWithGoogleSheet();
+                return;
+            }
+
             updateUI();
 
             if (Date.now() - lastSheetSyncAt > 8000) {
@@ -1810,10 +1887,10 @@
                         const readyAfter = getReadyPlatforms();
 
                         if (readyAfter.length > 0) {
-                            const nextPlat = readyAfter[0];
+                            const nextPlat = readyAfter[0]; // IG -> TT -> GH
                             setStatus(`⏳ ${limMeta.short} Limit (${detectedLimit.label}) → ${PLAT_META[nextPlat].short}`, '#fbbf24');
                             await clickNetTab(nextPlat);
-                            await sleep(1700);
+                            await sleep(1800);
                             continue;
                         }
                     }
@@ -1850,7 +1927,7 @@
                         noTaskSince = 0;
                         resetTaskState();
                         if (panelPlatform === 'other' && (getVisible('button[data-go="cancel-yes"]') || findCancelButton())) {
-                            setStatus('🚫 Non-IG/GH/TT task! Cancelling...', '#f87171');
+                            setStatus('🚫 Non-IG/TT/GH task! Cancelling...', '#f87171');
                             await cancelTaskWithConfirm(prof);
                         } else {
                             const nextPlat = readyPlats[0];
@@ -1859,7 +1936,7 @@
                                 : `⏳ ${PLAT_META[panelPlatform].short} limited → ${PLAT_META[nextPlat].short}`;
                             setStatus(msg, '#fbbf24');
                             await clickNetTab(nextPlat);
-                            await sleep(1400);
+                            await sleep(1500);
                         }
                         continue;
                     }
@@ -1873,6 +1950,7 @@
                         }
 
                         resetTaskState();
+                        if (!isRunning || !isAuthActive) continue;
 
                         if (prof.breakEvery > 0 && sessionStreak > 0 && sessionStreak % prof.breakEvery === 0) {
                             const waitSec = rand(prof.breakSec[0], prof.breakSec[1]);
@@ -1940,7 +2018,7 @@
                         continue;
                     }
 
-                    // 4. API-Verified Tasks (IG / GH / TT)
+                    // 4. API-Verified Tasks (IG / TT / GH)
                     const openLink = getVisible('a[data-go="do-open"]');
                     const checkBtn = getVisible('button[data-go="apicheck"]');
 
@@ -1952,7 +2030,7 @@
                         const isTiktok = href.includes('tiktok.com');
 
                         if (!isGithub && !isInstagram && !isTiktok) {
-                            setStatus('🚫 Non-IG/GH/TT link! Cancelling...', '#f87171');
+                            setStatus('🚫 Non-IG/TT/GH link! Cancelling...', '#f87171');
                             resetTaskState();
                             await cancelTaskWithConfirm(prof, href);
                             continue;
@@ -2048,7 +2126,7 @@
                                     const nextPlats = getReadyPlatforms();
                                     if (nextPlats.length > 0) {
                                         await clickNetTab(nextPlats[0]);
-                                        await sleep(1500);
+                                        await sleep(1600);
                                     }
                                     continue;
                                 }
@@ -2352,10 +2430,10 @@
                             continue;
                         }
 
-                        const targetNet = readyPlats[0];
+                        const targetNet = readyPlats[0]; // IG -> TT -> GH
                         setStatus(`↪ Switching to ${PLAT_META[targetNet].name}...`, PLAT_META[targetNet].color);
                         await clickNetTab(targetNet);
-                        await sleep(1600);
+                        await sleep(targetNet === 'tiktok' ? 1900 : 1600);
                         noTaskSince = 0;
                         continue;
                     }
@@ -2380,7 +2458,7 @@
                             }
                         }
 
-                        // 8. Smart round-robin refresh
+                        // 8. Smart priority refresh (IG -> TT -> GH)
                         const sinceLastRefresh = Date.now() - lastNetRefreshAt;
                         const refreshCooldown = readyPlats.length === 1 ? 8000 : 3500;
 
